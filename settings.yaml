@@ -1,0 +1,281 @@
+# =============================================================================
+# adesk settings -- every tunable lives here. No secrets in this file.
+#
+# Secrets (API keys, tokens, account id) come from the environment / .env and
+# are overlaid by adesk/config.py. Load + validate with:  python main.py validate
+#
+# CONVENTIONS
+#   * Any key ending in `_pct` is a PERCENT on a 0-100 scale (0.5 = half of one
+#     percent). Deltas are absolute values on a 0-1 scale.
+#   * "equity" means account net liquidation value.
+#   * Defaults are deliberately conservative and paper-ready. Loosen only after
+#     backtesting and a period of paper tracking.
+#   * This system RECOMMENDS. It never places orders. Nothing in this file can
+#     change that.
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# account -- which account to read, and where equity comes from
+# -----------------------------------------------------------------------------
+account:
+  environment: sim               # sim | live. Selects the TradeStation API host. Overridden by TS_ENVIRONMENT. Read-only either way.
+  account_id_env: TS_ACCOUNT_ID  # Name of the env var holding the account id (the id itself never lives here).
+  equity_source: manual          # broker = read net liq from TradeStation balances; manual = use manual_equity (testing/paper).
+  manual_equity: 25000           # Equity in USD used when equity_source is manual. Safe range: any positive number you would really trade.
+
+# -----------------------------------------------------------------------------
+# universe -- what is eligible to be recommended at all
+# -----------------------------------------------------------------------------
+universe:
+  source: tickers                # tickers = use `tickers` below; index = use `index` membership.
+  index: SP500                   # Index membership when source is `index` (SP500 | NDX100). Ignored otherwise.
+  tickers:                       # Explicit list when source is `tickers`. Keep it liquid; ETFs are fine.
+    - SPY
+    - QQQ
+    - IWM
+    - AAPL
+    - MSFT
+    - NVDA
+    - AMZN
+    - GOOGL
+    - META
+    - JPM
+  exclude: []                    # Tickers never to recommend (e.g. employer stock, names you are restricted in).
+  min_avg_dollar_volume: 50000000   # Min 20-day average dollar volume (USD). Safe range: 20M-500M. Lower = worse fills.
+  avg_volume_lookback_days: 20      # Window for the average above. Safe range: 10-60.
+  min_price: 20.0                   # Min underlying price (USD). Safe range: 10-50. Avoids low-priced, gappy names.
+  min_option_open_interest: 500     # Min open interest on EVERY leg considered. Safe range: 250-5000.
+  max_bid_ask_spread_pct_of_mid: 10.0  # Max (ask - bid) / mid, percent, per leg. Safe range: 3-15. Lower = better fills, fewer candidates.
+  max_names_per_sector: 3           # Max distinct underlyings per sector in the eligible universe. Safe range: 2-6.
+  exclude_earnings_within_days: 7   # Skip names with earnings inside this many days (event risk). Safe range: 5-14. 0 disables.
+
+# -----------------------------------------------------------------------------
+# data -- provider endpoints and client behavior
+# -----------------------------------------------------------------------------
+data:
+  tradestation:
+    request_timeout_seconds: 10     # Per-request timeout. Safe range: 5-30.
+    max_retries: 3                  # Retries on 429/5xx with backoff. Safe range: 0-5.
+    backoff_seconds: 1.0            # Initial backoff, doubled each retry. Safe range: 0.5-5.
+  polygon:
+    request_timeout_seconds: 15     # Safe range: 5-60.
+    max_requests_per_minute: 5      # Client-side throttle. Match your Polygon plan (5 on free tier). Safe range: 5-1000.
+  cache:
+    enabled: true                   # Cache provider responses in DuckDB.
+    db_path: cache/market_data.duckdb  # Relative to project root.
+    quote_ttl_seconds: 30           # Live quote freshness. Safe range: 5-120.
+    bar_ttl_seconds: 3600           # Intraday/daily bars freshness. Safe range: 300-86400.
+    history_ttl_days: 3650          # Historical chains effectively never expire.
+
+# -----------------------------------------------------------------------------
+# regime -- Gaussian HMM market-state classifier
+# -----------------------------------------------------------------------------
+regime:
+  n_states: 5                    # Number of hidden states. Default 5. Safe range: 3-6. More states = less stable labels.
+  labels:                        # Human labels for the states, mapped by the model after each fit. Count must equal n_states.
+    - bull_quiet
+    - bull_volatile
+    - neutral_chop
+    - bear_quiet
+    - bear_volatile
+  benchmark: SPY                 # Series the regime is primarily fit on.
+  features:                      # Feature set fed to the HMM.
+    - log_return_1d
+    - realized_vol_20d
+    - vix_level
+    - vix_term_slope
+    - breadth_pct_above_50dma
+  feature_lookback_days: 2520    # Trading days of history used to fit (~10 years). Safe range: 756-5040.
+  retrain_frequency: weekly      # daily | weekly | monthly. Safe: weekly or monthly (daily refits churn labels).
+  min_confidence: 0.60           # Min posterior probability of the top state to act. Below this, stand aside. Safe range: 0.5-0.8.
+  low_confidence_action: stand_aside  # stand_aside = no new recommendations; equity_only = only equity sleeve may run.
+  covariance_type: full          # hmmlearn covariance type: full | diag. diag is more stable with few samples.
+  random_seed: 42                # Reproducible fits.
+  n_fit_restarts: 10             # Random restarts; best log-likelihood kept. Safe range: 5-25.
+
+# -----------------------------------------------------------------------------
+# sleeves -- risk-budget split. allocation_pct must sum to 100.
+# -----------------------------------------------------------------------------
+sleeves:
+  income:
+    enabled: true                # Defined-risk short premium (credit spreads, iron condors).
+    allocation_pct: 45           # Share of total risk budget. Default 45.
+  asymmetric:
+    enabled: true                # Debit spreads with high reward-to-risk.
+    allocation_pct: 35           # Default 35.
+  equity:
+    enabled: true                # Long stock with ATR stops.
+    allocation_pct: 20           # Default 20.
+
+# -----------------------------------------------------------------------------
+# income -- defined-risk premium selling
+# -----------------------------------------------------------------------------
+income:
+  structures:                    # Allowed structures. Defined-risk only; naked shorts are impossible by design.
+    - put_credit_spread
+    - call_credit_spread
+    - iron_condor
+  short_delta_min: 0.15          # Lower bound on |delta| of the short strike. Default 0.15. Safe range: 0.10-0.20.
+  short_delta_max: 0.20          # Upper bound on |delta| of the short strike. Default 0.20. Safe range: 0.15-0.30.
+  dte_min: 30                    # Min days to expiration at entry. Default 30. Safe range: 21-45.
+  dte_max: 45                    # Max days to expiration at entry. Default 45. Safe range: 30-60.
+  wing_width_strikes: 1          # Spread width in listed strikes. Safe range: 1-5. Wider = more risk per spread.
+  max_wing_width_dollars: 10     # Hard cap on width in USD. Safe range: 1-20.
+  min_credit_pct_of_width: 25    # Min credit as % of width; below this the risk/reward is poor. Safe range: 20-40.
+  min_iv_rank: 30                # Only sell premium when IV rank >= this. Safe range: 20-60.
+  profit_target_pct_of_max_credit: 50  # Alert to close at this % of max credit captured. Default 50. Safe range: 25-75.
+  stop_loss_multiple_of_credit: 2.0    # Alert to close when loss reaches this multiple of credit. Safe range: 1.5-3.0.
+  time_exit_dte: 21              # Alert to close at this DTE regardless of P&L (gamma risk). Default 21. Safe range: 14-21.
+  allowed_regimes:               # Regimes in which this sleeve may produce ideas.
+    - bull_quiet
+    - neutral_chop
+
+# -----------------------------------------------------------------------------
+# asymmetric -- debit spreads with convex payoff
+# -----------------------------------------------------------------------------
+asymmetric:
+  structures:
+    - call_debit_spread
+    - put_debit_spread
+  long_leg_delta_min: 0.40       # |delta| bounds of the long (bought) leg. Safe range: 0.30-0.60.
+  long_leg_delta_max: 0.55
+  short_leg_delta_min: 0.15      # |delta| bounds of the short (sold) leg. Safe range: 0.10-0.35.
+  short_leg_delta_max: 0.30
+  dte_min: 45                    # Min DTE at entry. Default 45. Safe range: 30-60.
+  dte_max: 90                    # Max DTE at entry. Default 90. Safe range: 60-120.
+  min_reward_to_risk: 2.5        # Max profit / max loss must be >= this. Default 2.5. Safe range: 2.0-5.0.
+  max_iv_rank: 50                # Only buy premium when IV rank <= this (avoid overpaying). Safe range: 30-70.
+  profit_target_pct_of_max_profit: 50  # Alert to close at this % of max profit. Safe range: 40-80.
+  stop_loss_pct_of_debit: 50     # Alert to close when the spread has lost this % of its debit. Safe range: 30-70.
+  time_exit_dte: 21              # Alert to close this many days before expiration. Default 21. Safe range: 14-30.
+  allowed_regimes:
+    - bull_quiet
+    - bull_volatile
+    - bear_volatile
+
+# -----------------------------------------------------------------------------
+# equity -- long stock with ATR-based stops
+# -----------------------------------------------------------------------------
+equity:
+  long_only: true                # Only long equity. Shorting is out of scope.
+  signal:
+    trend_fast_ma: 50            # Fast moving-average length (days). Safe range: 20-100.
+    trend_slow_ma: 200           # Slow moving-average length (days). Safe range: 100-250.
+    breakout_lookback: 55        # Breakout above N-day high. Safe range: 20-100.
+    min_relative_strength_pct: 60  # Min RS percentile vs universe. Safe range: 50-90.
+  atr_period: 14                 # ATR length. Safe range: 10-20.
+  atr_stop_multiple: 1.75        # Initial stop = entry - multiple * ATR. Safe range: 1.5-2.0.
+  trailing_stop:
+    enabled: true                # Ratcheting trailing stop (never loosens).
+    activate_after_r: 1.0        # Start trailing once open profit >= this many R (initial risk). Safe range: 0.5-2.0.
+    trail_atr_multiple: 2.0      # Trail distance in ATRs. Safe range: 1.5-3.0.
+  max_holding_days: 60           # Time-exit alert after this many days. Safe range: 20-120.
+  allowed_regimes:
+    - bull_quiet
+    - bull_volatile
+
+# -----------------------------------------------------------------------------
+# risk -- hard limits. The risk engine has final authority.
+# -----------------------------------------------------------------------------
+risk:
+  per_trade_equity_risk_pct: 0.5           # Max loss of any single equity idea (to stop) as % of equity. Safe range: 0.25-1.0.
+  max_loss_per_option_structure_pct: 1.0   # Max defined loss of any single option structure, % of equity. Safe range: 0.5-2.0.
+  per_name_cap_pct: 2.0                    # Max total risk across all ideas in one underlying, % of equity. Safe range: 1-5.
+  total_premium_at_risk_pct: 10.0          # Max sum of max-loss across all open option structures, % of equity. Safe range: 5-20.
+  max_portfolio_delta_pct: 30.0            # |Net beta-weighted dollar delta| as % of equity. Safe range: 10-50.
+  max_portfolio_vega_pct: 0.5              # |Net dollar vega| per 1 vol point as % of equity. Safe range: 0.25-1.0.
+  max_portfolio_gamma_pct: 0.5             # |Net dollar gamma| for a 1% underlying move as % of equity. Safe range: 0.25-1.0.
+  sector_cap_pct: 25.0                     # Max share of total risk in one sector, %. Safe range: 15-35.
+  correlated_cluster_cap_pct: 35.0         # Max share of total risk in one correlated cluster, %. Safe range: 20-50.
+  correlation_threshold: 0.70              # Pairwise return correlation that puts names in the same cluster. Safe range: 0.6-0.85.
+  correlation_lookback_days: 60            # Window for that correlation. Safe range: 40-120.
+  gross_leverage_cap: 1.0                  # Gross notional exposure / equity. 1.0 = no leverage. Safe range: 0.5-1.5.
+  max_recommendations_per_day: 5           # Daily cap on NEW recommendations across all sleeves. Safe range: 1-10.
+  max_open_positions: 15                   # Stop recommending new ideas once this many are tracked. Safe range: 5-30.
+  circuit_breakers:
+    daily_loss_pct: 2.0          # Day P&L <= -this % of equity: no new recommendations for the rest of the day. Safe range: 1-3.
+    weekly_loss_pct: 4.0         # Rolling 5-day P&L <= -this %: new ideas sized at weekly_size_multiplier. Safe range: 3-6.
+    weekly_size_multiplier: 0.5  # Size multiplier while the weekly breaker is tripped. Safe range: 0-0.75.
+    max_drawdown_pct: 10.0       # Drawdown from equity peak >= this %: halt all new ideas until manual reset. Safe range: 6-15.
+    require_manual_reset: true   # Drawdown halt stays on until you clear it in state. Keep true.
+
+# -----------------------------------------------------------------------------
+# analyst -- LLM reviewer with VETO-ONLY authority
+# -----------------------------------------------------------------------------
+analyst:
+  enabled: true                  # true = every candidate is reviewed and may be vetoed. Requires ANTHROPIC_API_KEY.
+  model: claude-opus-5-5         # Anthropic model id.
+  effort: medium                 # low | medium | high. Reasoning depth (and cost) per review.
+  max_output_tokens: 2000        # Cap per response. Safe range: 500-4000.
+  request_timeout_seconds: 60    # Safe range: 30-300.
+  veto_min_confidence: 0.70      # A veto only counts if the analyst's stated confidence >= this. Safe range: 0.5-0.9.
+  veto_categories:               # Reasons the analyst is asked to look for. It may only pass or veto.
+    - event_risk                 # earnings, FDA, M&A, macro prints inside the trade horizon
+    - data_anomaly               # stale/odd quotes, corporate actions, bad greeks
+    - thesis_conflict            # structure contradicts regime or obvious fundamentals
+    - liquidity                  # spreads/OI that look worse than the screen suggests
+  max_calls_per_run: 20          # Hard cap on API calls per run. Safe range: 5-50.
+  max_cost_usd_per_run: 2.00     # Hard cost ceiling per run (estimated from token usage). Safe range: 0.50-10.
+  input_cost_per_mtok_usd: 4.00  # Price used for the cost estimate. Update if you change model.
+  output_cost_per_mtok_usd: 20.00
+  on_budget_exhausted: veto_remaining  # veto_remaining (conservative) | pass_remaining. What happens to unreviewed candidates.
+  on_error: veto                 # veto (conservative) | pass. What a failed/unparseable review counts as.
+
+# -----------------------------------------------------------------------------
+# delivery -- how recommendations reach you
+# -----------------------------------------------------------------------------
+delivery:
+  premarket_brief_time: "08:45"  # Local time (schedule.timezone) to produce the pre-market brief. HH:MM, 24h.
+  reports_dir: reports           # Where briefs are written. Relative to project root.
+  channels:
+    console:
+      enabled: true              # Print briefs and alerts to stdout.
+    file:
+      enabled: true              # Write briefs to reports_dir.
+    slack:
+      enabled: false             # Post to a Slack incoming webhook.
+      webhook_url_env: ADESK_SLACK_WEBHOOK_URL    # Env var holding the URL (URLs are secrets; never paste them here).
+    discord:
+      enabled: false
+      webhook_url_env: ADESK_DISCORD_WEBHOOK_URL
+  alert_min_severity: info       # debug | info | warning | critical. Lowest severity pushed to webhooks.
+  dashboard_refresh_seconds: 60  # Streamlit auto-refresh interval. Safe range: 15-300.
+
+# -----------------------------------------------------------------------------
+# schedule -- when the system runs
+# -----------------------------------------------------------------------------
+schedule:
+  timezone: America/New_York     # All schedule times are in this zone.
+  premarket_run: "08:30"         # Full pipeline run before the open (feeds the 08:45 brief).
+  intraday_interval_minutes: 30  # Exit-alert / mark-to-market cadence during market hours. 0 disables. Safe range: 15-120.
+  intraday_new_ideas: false      # If true, intraday runs may also emit new recommendations (still under the daily cap).
+  eod_run: "16:15"               # Post-close run: final marks, state snapshot, daily P&L.
+  market_calendar:
+    exchange: XNYS               # Exchange calendar to follow.
+    skip_weekends: true
+    skip_holidays: true
+    extra_closed_dates: []       # YYYY-MM-DD dates to treat as closed (ad-hoc closures).
+    early_close_time: "13:00"    # Close time on half days.
+    run_on_early_close: true     # Run normally on half days (eod_run shifts to after early_close_time).
+
+# -----------------------------------------------------------------------------
+# paths -- relative to the project root
+# -----------------------------------------------------------------------------
+paths:
+  logs_dir: logs
+  state_dir: state
+  state_snapshot: state/state.json              # JSON snapshot of last regime, positions, equity peak, daily P&L.
+  history_db: state/history.duckdb              # DuckDB recommendation history.
+  audit_log: state/audit/recommendations.jsonl  # Append-only, every recommendation ever produced. Never edit or delete.
+  analyst_audit_log: state/audit/analyst.jsonl  # Append-only, every analyst prompt/response.
+  model_dir: state/models                       # Persisted regime models.
+
+# -----------------------------------------------------------------------------
+# logging
+# -----------------------------------------------------------------------------
+logging:
+  level: INFO                    # DEBUG | INFO | WARNING | ERROR.
+  console: true                  # Also log to stderr.
+  file_name: adesk.log           # Rotating file under paths.logs_dir.
+  max_bytes: 10485760            # Rotate at 10 MiB. Safe range: 1-100 MiB.
+  backup_count: 10               # Rotated files kept. Safe range: 3-50.

@@ -1,0 +1,28 @@
+# adesk runtime + test dependencies (pinned).
+# There is intentionally NO TradeStation SDK here: the v3 WebAPI is called
+# directly with `requests`. There is intentionally NO options-pricing
+# library: Black-Scholes is built on scipy.stats (adesk/greeks).
+
+# HTTP / config
+requests==2.34.2
+pyyaml==6.0.3
+python-dotenv==1.2.3
+
+# Numerics / data
+numpy==2.5.3
+pandas==3.0.5
+scipy==1.18.1
+hmmlearn==0.3.3
+duckdb==2.0.1
+
+# Visualization / dashboard
+matplotlib==3.11.2
+plotly==7.2.0
+streamlit==1.67.0
+
+# LLM analyst (veto-only)
+anthropic==2.14.0
+
+# Testing
+pytest==9.1.1
+pytest-cov==7.1.0

@@ -55,6 +55,8 @@ REQUIRED_SETTINGS: tuple[str, ...] = (
     "auth.redirect_uri",
     "auth.refresh_margin_seconds",
     "auth.proactive_refresh_after_seconds",
+    "pricing.risk_free.source",
+    "pricing.dividend_yields",
     "universe.source",
     "universe.min_avg_dollar_volume",
     "universe.min_price",

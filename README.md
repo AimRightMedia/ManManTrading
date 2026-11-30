@@ -93,7 +93,8 @@ credit spreads / iron condors), `asymmetric` 35% (debit spreads, reward:risk ≥
 │   ├── data/                tradestation.py (live) · polygon.py (history) · cache.py (DuckDB)
 │   │                        calendar.py · provider.py (DataProvider protocol) · backfill.py
 │   ├── regime/              features.py · hmm_regime.py (forward filter) · engine.py (rolling)
-│   ├── greeks/              Black-Scholes on scipy.stats
+│   ├── greeks/              black_scholes.py (price, Greeks, IV) · chain.py (enrich, smile, IV rank)
+│   │                        probability.py · structure_math.py (legs, economics, selection) · rates.py
 │   ├── universe/            liquidity screening
 │   ├── signals/             per-sleeve signals
 │   ├── structures/          defined-risk structure construction
@@ -183,6 +184,24 @@ plots, and a test fails if it appears anywhere else. The look-ahead test require
 for a date to be bit-identical whether later data is absent, present, or replaced with garbage.
 Fits run single-threaded so results are exactly reproducible. Models whose lowest state isn't
 crash-like (no stress episode in the training window) carry a semantic warning.
+
+## Pricing engine
+
+`adesk/greeks/` computes Black-Scholes-Merton prices and Greeks with a continuous dividend
+yield, plus implied vol, using only `scipy.stats.norm`. The data providers supply none of these.
+
+- **Units:** theta is per calendar day, vega per vol point, rho per 1% rate. Put-call parity
+  holds to about 1e-13.
+- **IV solver:** safeguarded Newton with analytic vega and a bisection fallback, bounded to
+  1%–500%. A quote whose vol cannot be identified (below intrinsic, no time value,
+  vol-insensitive) returns a reason, never a number.
+- **Time:** calendar ACT/365 from the quote's valuation time to 16:00 ET on expiration day.
+- **Chain enrichment:** adds IV, Greeks and probability ITM. Rows whose IV fails are marked
+  untradeable.
+- **Structures:** `structure_economics()` gives credit/debit, max profit/loss, breakevens,
+  reward:risk and risk-neutral probability of profit.
+- **Rates and dividends:** the risk-free rate and dividend yields come from `pricing` in
+  `settings.yaml`; a rate curve can replace the constant without code changes.
 
 ## Audit trail and state
 

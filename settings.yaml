@@ -38,6 +38,31 @@ auth:
   proactive_refresh_after_seconds: 900    # Background thread refreshes at this token age (tokens live 1200s). Safe range: 600-1000.
 
 # -----------------------------------------------------------------------------
+# pricing -- Black-Scholes-Merton inputs (adesk/greeks). Greeks are computed
+# in-house; neither data provider supplies them.
+# -----------------------------------------------------------------------------
+pricing:
+  risk_free:
+    source: constant             # constant | curve. v1 = constant; swap in a real curve without code changes.
+    rate: 0.04                   # Continuously compounded annual rate for `constant`. Update periodically. Safe range: 0.0-0.08.
+    # curve: {0.083: 0.043, 0.25: 0.042, 0.5: 0.041, 1.0: 0.039}   # tenor (years) -> continuous zero rate, for `curve`
+  dividend_yields:               # Continuous annual dividend yield q per underlying. Ignoring q biases put/call deltas.
+    default: 0.0                 # Used for anything not listed. Safe: 0.0 for non-payers.
+    SPY: 0.013
+    QQQ: 0.006
+    IWM: 0.012
+    AAPL: 0.005
+    MSFT: 0.008
+    NVDA: 0.0003
+    AMZN: 0.0
+    GOOGL: 0.004
+    META: 0.003
+    JPM: 0.021
+  iv_bounds: [0.01, 5.0]         # IV solver bracket (1% .. 500%). Outside it a quote is rejected, not forced.
+  iv_rank_window: 252            # Trailing observations for IV rank / percentile (strictly trailing). Safe range: 126-504.
+  iv_constant_maturity_days: 30  # Maturity of the ATM IV series used for IV rank. Safe range: 20-45.
+
+# -----------------------------------------------------------------------------
 # universe -- what is eligible to be recommended at all
 # -----------------------------------------------------------------------------
 universe:

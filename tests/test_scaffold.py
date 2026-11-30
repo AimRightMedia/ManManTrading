@@ -129,4 +129,4 @@ def test_tradestation_client_is_get_only() -> None:
     from adesk.data import tradestation
 
     assert tradestation.ALLOWED_HTTP_METHODS == frozenset({"GET"})
-    assert all(p.startswith(("/marketdata/", "/brokerage/accounts")) for p in tradestation.ALLOWED_PATH_PREFIXES)
+    assert all(p.startswith(("/v3/marketdata/", "/v3/brokerage/accounts")) for p in tradestation.ALLOWED_PATH_PREFIXES)

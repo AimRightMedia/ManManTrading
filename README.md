@@ -10,7 +10,13 @@
 >
 > - The TradeStation client allows only HTTP `GET`, and only on market-data and
 >   account-read paths (`adesk/data/tradestation.py`).
-> - OAuth asks only for read scopes (`adesk/auth/tradestation_oauth.py`).
+> - OAuth requests exactly `openid offline_access profile MarketData ReadAccount OptionSpreads`.
+>   **The scope list is the security model**: without `Trade`, the issued token is
+>   structurally incapable of placing an order. Every token response (login and every
+>   20-minute refresh) is checked, and a granted `Trade` scope is a fatal error
+>   (`adesk/auth/tradestation_oauth.py`). The scope list is a code constant, not a setting.
+> - The only HTTP POST in the package goes to the sign-in host's `/oauth/token`;
+>   `tests/test_no_write_paths.py` audits the AST to keep it that way.
 > - `tests/test_scaffold.py` fails the build if any module in the package mentions the
 >   broker's order-placement endpoint token, or if a module named `execution` appears.
 >
@@ -116,11 +122,16 @@ Runtime output (git-ignored): `logs/`, `state/` (snapshot, history DB, audit log
    ```bash
    pip install -r requirements.txt
    ```
-3. **Create your `.env` from the template** and fill in real values (TradeStation app
-   credentials and refresh token, account id, Polygon key, Anthropic key). Keep
-   `TS_ENVIRONMENT=sim` to start.
+3. **Create your `.env` and log in to TradeStation once.** Fill in `TS_CLIENT_ID`,
+   `TS_CLIENT_SECRET`, `TS_ACCOUNT_ID`, `POLYGON_API_KEY`, `ANTHROPIC_API_KEY` (keep
+   `TS_ENVIRONMENT=sim`), then run the browser login. It catches the redirect on
+   `http://localhost:8080` (register that callback on your API key), writes
+   `TS_REFRESH_TOKEN` to `.env`, and refuses any token that was granted `Trade`.
    ```bash
    cp .env.example .env
+   ```
+   ```bash
+   python main.py login
    ```
 4. **Review `settings.yaml`.** Defaults are conservative and paper-ready
    (`account.equity_source: manual` with $25k). Change behavior here, not in Python.
@@ -132,6 +143,15 @@ Runtime output (git-ignored): `logs/`, `state/` (snapshot, history DB, audit log
    ```bash
    pytest --cov=adesk
    ```
+
+## Live data layer (TradeStation)
+
+`adesk.data.tradestation.TradeStationClient` (GET-only) provides `get_bars`, `get_quotes`,
+`list_expirations`, `get_strikes`, `nearest_expiration`, `build_chain`, and read-only account
+views (`get_balances`, `get_positions`, `get_orders`, `get_historical_orders`). The base URL
+follows `TS_ENVIRONMENT` (`sim` / `live`) at call time. Every chain row carries
+`spread_pct_of_mid` and a `tradeable` flag from the `universe` thresholds; downstream code must
+only use tradeable rows. Live checkpoints: `python scripts/ts_checkpoints.py {1,2,3,4}`.
 
 ## Audit trail and state
 

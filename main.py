@@ -1,5 +1,6 @@
 """adesk command-line entry point.
 
+    python main.py login             # one-time browser login -> TS_REFRESH_TOKEN in .env
     python main.py validate          # load settings.yaml + .env and validate
     python main.py run               # one full recommendation cycle (stub)
     python main.py backtest --start 2022-01-03 --end 2024-12-31   (stub)
@@ -15,7 +16,8 @@ import sys
 from datetime import date
 from pathlib import Path
 
-from adesk.config import ConfigError, load_config
+from adesk.config import DEFAULT_ENV_PATH, DEFAULT_SETTINGS_PATH, ConfigError, collect_env, load_config, read_settings
+from adesk.auth.tradestation_oauth import AuthError
 from adesk.logging_setup import get_logger, setup_from_config
 
 NOT_IMPLEMENTED_EXIT = 2
@@ -39,6 +41,30 @@ def _cmd_validate(args: argparse.Namespace) -> int:
         },
     )
     print("OK: settings.yaml loaded and validated; secrets present (values hidden).")
+    return 0
+
+
+def _cmd_login(args: argparse.Namespace) -> int:
+    """One-time login. Needs only TS_CLIENT_ID / TS_CLIENT_SECRET (no refresh token yet)."""
+    from adesk.auth.tradestation_oauth import login
+    from adesk.logging_setup import setup_logging
+
+    settings = read_settings(args.settings or DEFAULT_SETTINGS_PATH)
+    env_path = args.env_file or DEFAULT_ENV_PATH
+    env = collect_env(env_path, None)
+    auth = settings.get("auth", {})
+    setup_logging(log_dir=(args.settings or DEFAULT_SETTINGS_PATH).parent / settings["paths"]["logs_dir"], console=False)
+    result = login(
+        env.get("TS_CLIENT_ID", ""),
+        env.get("TS_CLIENT_SECRET", ""),
+        env_path=env_path,
+        redirect_uri=auth.get("redirect_uri", "http://localhost:8080"),
+        timeout_seconds=float(auth.get("login_timeout_seconds", 300)),
+    )
+    print(f"Refresh token written to {result.env_path}")
+    print(f"Granted scope: {result.scope}")
+    assert "trade" not in result.scope.lower(), "Trade scope granted -- refusing"
+    print("Login OK \u2014 read-only scopes confirmed")
     return 0
 
 
@@ -66,6 +92,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--env-file", type=Path, default=None, help="path to .env")
     sub = p.add_subparsers(dest="command", required=True)
 
+    sub.add_parser("login", help="one-time TradeStation browser login (read-only scopes)").set_defaults(func=_cmd_login)
     sub.add_parser("validate", help="load and validate configuration").set_defaults(func=_cmd_validate)
     sub.add_parser("run", help="run one recommendation cycle").set_defaults(func=_cmd_run)
 
@@ -83,6 +110,9 @@ def main(argv: list[str] | None = None) -> int:
         return args.func(args)
     except ConfigError as exc:
         print(f"CONFIG ERROR: {exc}", file=sys.stderr)
+        return 1
+    except AuthError as exc:
+        print(f"AUTH ERROR: {exc}", file=sys.stderr)
         return 1
     except NotImplementedError:
         print(f"'{args.command}' is scaffolded but not implemented yet.", file=sys.stderr)

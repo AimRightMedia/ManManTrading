@@ -24,6 +24,20 @@ account:
   manual_equity: 25000           # Equity in USD used when equity_source is manual. Safe range: any positive number you would really trade.
 
 # -----------------------------------------------------------------------------
+# auth -- TradeStation OAuth2. NOTE: the SCOPE LIST IS NOT CONFIGURABLE.
+# It is hard-coded in adesk/auth/tradestation_oauth.py as
+#   openid offline_access profile MarketData ReadAccount OptionSpreads
+# and deliberately excludes Trade, so the token cannot place orders. Every
+# token response is checked; a granted Trade scope is a fatal error.
+# -----------------------------------------------------------------------------
+auth:
+  redirect_uri: http://localhost:8080     # Must match a callback URL registered on your TradeStation API key.
+  login_timeout_seconds: 300              # How long login() waits for the browser redirect. Safe range: 60-600.
+  request_timeout_seconds: 15             # Timeout for calls to the sign-in host. Safe range: 5-30.
+  refresh_margin_seconds: 120             # get_token() refreshes when fewer than this many seconds remain. Safe range: 60-300.
+  proactive_refresh_after_seconds: 900    # Background thread refreshes at this token age (tokens live 1200s). Safe range: 600-1000.
+
+# -----------------------------------------------------------------------------
 # universe -- what is eligible to be recommended at all
 # -----------------------------------------------------------------------------
 universe:
@@ -56,7 +70,10 @@ data:
   tradestation:
     request_timeout_seconds: 10     # Per-request timeout. Safe range: 5-30.
     max_retries: 3                  # Retries on 429/5xx with backoff. Safe range: 0-5.
-    backoff_seconds: 1.0            # Initial backoff, doubled each retry. Safe range: 0.5-5.
+    backoff_seconds: 1.0            # Initial backoff on 429/5xx, doubled each retry (Retry-After wins if sent). Safe range: 0.5-5.
+    quote_batch_size: 50            # Max symbols per quotes request. Safe range: 10-100.
+    max_symbols_path_chars: 1800    # Max URL-encoded length of the symbol list per request (URL length limit). Safe range: 1000-4000.
+    chain_strikes_around_spot: 40   # build_chain default: quote only the N strikes nearest spot (saves requests). Safe range: 20-120.
   polygon:
     request_timeout_seconds: 15     # Safe range: 5-60.
     max_requests_per_minute: 5      # Client-side throttle. Match your Polygon plan (5 on free tier). Safe range: 5-1000.

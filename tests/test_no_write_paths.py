@@ -41,7 +41,7 @@ def test_no_write_helper_functions_defined():
     offenders = []
     for path in PACKAGE.rglob("*.py"):
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and WRITE_HELPER_NAME.search(node.name):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and not node.name.startswith("__") and WRITE_HELPER_NAME.search(node.name):
                 allowed = (path == AUTH_MODULE and node.name == "_post_token_request") or (
                     path == PACKAGE / "data" / "cache.py" and node.name == "put"  # local DuckDB cache, no network
                 )

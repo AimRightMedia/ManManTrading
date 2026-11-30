@@ -101,7 +101,8 @@ class LiquidityThresholds:
     """Per-leg thresholds from the ``universe`` section of settings.yaml."""
 
     max_spread_pct_of_mid: float = 10.0
-    min_open_interest: int = 500
+    #: ``None`` disables the OI check (historical quotes carry no open interest).
+    min_open_interest: int | None = 500
 
     @classmethod
     def from_universe(cls, universe_cfg: Mapping[str, Any]) -> LiquidityThresholds:
@@ -579,7 +580,8 @@ def annotate_liquidity(chain: pd.DataFrame, thresholds: LiquidityThresholds) -> 
 
     add(~two_sided, "no_two_sided_quote")
     add(two_sided & ~(df["spread_pct_of_mid"] <= thresholds.max_spread_pct_of_mid), f"spread>{thresholds.max_spread_pct_of_mid:g}%")
-    add(~(oi >= thresholds.min_open_interest), f"oi<{thresholds.min_open_interest}")
+    if thresholds.min_open_interest is not None:
+        add(~(oi >= thresholds.min_open_interest), f"oi<{thresholds.min_open_interest}")
     df["untradeable_reason"] = reasons.map(lambda r: ",".join(r))
     df["tradeable"] = df["untradeable_reason"] == ""
     return df

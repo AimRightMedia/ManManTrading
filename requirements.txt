@@ -13,6 +13,8 @@ numpy==2.5.3
 pandas==3.0.5
 scipy==1.18.1
 hmmlearn==0.3.3
+threadpoolctl==3.8.0           # single-threaded BLAS during HMM fit/filter: bit-reproducible regimes
+pandas_market_calendars==5.7.0  # NYSE sessions, holidays, early closes
 duckdb==2.0.1
 
 # Visualization / dashboard

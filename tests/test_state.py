@@ -13,7 +13,7 @@ def test_fresh_state_when_no_snapshot(tmp_path):
 def test_snapshot_round_trip(tmp_path):
     store = StateStore(tmp_path / "s" / "state.json", tmp_path / "s" / "h.duckdb")
     st = SystemState(
-        last_regime={"label": "bull_quiet", "confidence": 0.81},
+        last_regime={"label": "bull", "confidence": 0.81},
         tracked_positions=[{"id": "p1", "symbol": "SPY"}],
         equity_peak=26000.0,
         daily_pnl={"2026-11-27": -120.5},

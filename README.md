@@ -90,8 +90,9 @@ credit spreads / iron condors), `asymmetric` 35% (debit spreads, reward:risk ≥
 │   ├── schemas.py           shared dataclasses (the contracts between stages)
 │   ├── pipeline.py          run orchestration (stub)
 │   ├── auth/                TradeStation OAuth2, read scopes only
-│   ├── data/                tradestation.py · polygon.py · cache.py
-│   ├── regime/              HMM regime classifier
+│   ├── data/                tradestation.py (live) · polygon.py (history) · cache.py (DuckDB)
+│   │                        calendar.py · provider.py (DataProvider protocol) · backfill.py
+│   ├── regime/              features.py · hmm_regime.py (forward filter) · engine.py (rolling)
 │   ├── greeks/              Black-Scholes on scipy.stats
 │   ├── universe/            liquidity screening
 │   ├── signals/             per-sleeve signals
@@ -103,6 +104,7 @@ credit spreads / iron condors), `asymmetric` 35% (debit spreads, reward:risk ≥
 │   ├── track/               position sync + exit alerts
 │   ├── report/              pre-market brief + alert delivery
 │   └── monitor/             Streamlit dashboard + health checks
+├── scripts/                 live checkpoint runners (TradeStation, Polygon, regime)
 └── tests/                   mirrors adesk/ ; test_scaffold.py is the smoke test
 ```
 
@@ -152,6 +154,35 @@ views (`get_balances`, `get_positions`, `get_orders`, `get_historical_orders`). 
 follows `TS_ENVIRONMENT` (`sim` / `live`) at call time. Every chain row carries
 `spread_pct_of_mid` and a `tradeable` flag from the `universe` thresholds; downstream code must
 only use tradeable rows. Live checkpoints: `python scripts/ts_checkpoints.py {1,2,3,4}`.
+
+## Historical data (Polygon, backtests only)
+
+TradeStation has no historical option chains, so the backtester uses Polygon through a
+DuckDB cache (`adesk/data/polygon.py`, `adesk/data/cache.py`):
+
+- **Real bid/ask:** each contract's NBBO at 15:45 ET (15 min before early closes) per day, with
+  the quote timestamp kept. Days without a quote are recorded as such, never interpolated.
+- **Survivorship-safe:** contracts are always listed `as_of` the historical date.
+  `survivorship_check()` proves the as-of chain excludes later-listed strikes.
+- **Bars:** split-adjusted, **not** dividend-adjusted (flagged in `df.attrs`); stamped at session
+  close. Option moneyness uses the *unadjusted* close of that day.
+- **Cache:** coverage-tracked, so a fetched range is never requested again; partial overlaps fetch
+  only the gaps; today is never marked final.
+- **Backfill:** always dry-run first; real bid/ask costs one call per contract per day.
+  ```bash
+  python main.py backfill --start 2023-01-03 --end 2025-12-31 --dry-run
+  ```
+  Re-running the same command resumes after an interruption.
+
+## Regime engine
+
+`adesk/regime/` fits a 5-state Gaussian HMM (crash, bear, range, bull, euphoria, ordered by
+mean return) on SPY features, retrains monthly on a rolling ~5-year window, and classifies each
+bar with the **forward-filtered** posterior only. Viterbi/smoothing is used solely for offline
+plots, and a test fails if it appears anywhere else. The look-ahead test requires the regime
+for a date to be bit-identical whether later data is absent, present, or replaced with garbage.
+Fits run single-threaded so results are exactly reproducible. Models whose lowest state isn't
+crash-like (no stress episode in the training window) carry a semantic warning.
 
 ## Audit trail and state
 

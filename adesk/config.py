@@ -63,7 +63,10 @@ REQUIRED_SETTINGS: tuple[str, ...] = (
     "universe.max_names_per_sector",
     "regime.n_states",
     "regime.labels",
-    "regime.feature_lookback_days",
+    "regime.proxy",
+    "regime.features",
+    "regime.train_lookback_days",
+    "regime.min_train_days",
     "regime.retrain_frequency",
     "regime.min_confidence",
     "sleeves.income.enabled",
@@ -120,6 +123,8 @@ REQUIRED_SETTINGS: tuple[str, ...] = (
     "paths.history_db",
     "paths.audit_log",
     "paths.analyst_audit_log",
+    "paths.model_dir",
+    "data.cache.db_path",
     "logging.level",
 )
 

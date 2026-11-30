@@ -12,7 +12,7 @@ def _record(i: int) -> AuditRecord:
     return AuditRecord(
         recommendation_id=f"r{i}", symbol="SPY", sleeve="income",
         structure={"type": StructureType.PUT_CREDIT_SPREAD, "legs": ({"k": 500},)},
-        regime={"label": "bull_quiet", "confidence": 0.8, "probabilities": {"bull_quiet": 0.8}},
+        regime={"label": "bull", "confidence": 0.8, "probabilities": {"bull": 0.8}},
         features={"iv_rank": 42.0}, quant_score=0.7,
         llm_input={"prompt": "..."}, llm_output={"decision": "pass"},
         risk_verdict={"approved": True}, final_status="recommended",

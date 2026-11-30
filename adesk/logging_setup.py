@@ -11,7 +11,7 @@ Usage::
 
     from adesk.logging_setup import get_logger
     log = get_logger(__name__)
-    log.info("regime classified", extra={"ctx": {"label": "bull_quiet", "p": 0.82}})
+    log.info("regime classified", extra={"ctx": {"label": "bull", "p": 0.82}})
 """
 
 from __future__ import annotations

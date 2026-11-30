@@ -2,6 +2,7 @@
 
     python main.py login             # one-time browser login -> TS_REFRESH_TOKEN in .env
     python main.py validate          # load settings.yaml + .env and validate
+    python main.py backfill --start 2023-01-03 --end 2025-12-31 --dry-run   # estimate Polygon calls
     python main.py run               # one full recommendation cycle (stub)
     python main.py backtest --start 2022-01-03 --end 2024-12-31   (stub)
     streamlit run adesk/monitor/dashboard.py                       (stub)
@@ -68,6 +69,30 @@ def _cmd_login(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_backfill(args: argparse.Namespace) -> int:
+    """Warm the historical cache (Polygon) for the backtester. Resumable; dry-run first."""
+    from adesk.data.backfill import BackfillOptions, backfill
+    from adesk.data.cache import format_cache_stats
+    from adesk.data.polygon import PolygonHistorical
+
+    config = load_config(args.settings, args.env_file)
+    setup_from_config(config)
+    symbols = args.symbols or list(config.get("universe.tickers", []))
+    opts = BackfillOptions.from_config(config)
+    if args.equity_only:
+        from dataclasses import replace
+
+        opts = replace(opts, options=False)
+    hist = PolygonHistorical.from_config(config)
+    try:
+        report = backfill(hist, symbols, date.fromisoformat(args.start), date.fromisoformat(args.end), opts, dry_run=args.dry_run)
+        if not args.dry_run:
+            print(format_cache_stats(hist.cache.cache_stats()))
+    finally:
+        hist.cache.close()
+    return 130 if report.interrupted else 0
+
+
 def _cmd_run(args: argparse.Namespace) -> int:
     from adesk.pipeline import run_once
 
@@ -95,6 +120,14 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("login", help="one-time TradeStation browser login (read-only scopes)").set_defaults(func=_cmd_login)
     sub.add_parser("validate", help="load and validate configuration").set_defaults(func=_cmd_validate)
     sub.add_parser("run", help="run one recommendation cycle").set_defaults(func=_cmd_run)
+
+    bf = sub.add_parser("backfill", help="warm the Polygon historical cache (resumable)")
+    bf.add_argument("--start", required=True, help="YYYY-MM-DD")
+    bf.add_argument("--end", required=True, help="YYYY-MM-DD")
+    bf.add_argument("--symbols", nargs="*", help="default: universe.tickers")
+    bf.add_argument("--dry-run", action="store_true", help="estimate API calls; make none")
+    bf.add_argument("--equity-only", action="store_true", help="skip option chains")
+    bf.set_defaults(func=_cmd_backfill)
 
     bt = sub.add_parser("backtest", help="walk-forward backtest")
     bt.add_argument("--start", required=True, help="YYYY-MM-DD")

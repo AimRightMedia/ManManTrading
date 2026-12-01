@@ -1,0 +1,4 @@
+# Earnings dates for universe.earnings_file (symbol,date). Maintain from your broker or an
+# earnings calendar. Dates more than universe.earnings_known_days_ahead after a screen date are
+# treated as unknown, so historical screens do not peek at not-yet-announced dates.
+symbol,date

@@ -44,9 +44,21 @@ class DataProvider(Protocol):
 
     def spot(self, symbol: str, as_of: date) -> float: ...
 
+    def quote(self, symbol: str, as_of: date) -> dict[str, float]:
+        """Equity NBBO snapshot: ``{"bid", "ask", "mid", "spread_pct"}`` (spread in % of mid)."""
+        ...
+
     def expirations(self, underlying: str, as_of: date, max_dte: int = 120) -> list[date]: ...
 
     def chain(self, underlying: str, expiration: date, as_of: date) -> pd.DataFrame: ...
+
+
+def _quote_dict(bid: float, ask: float) -> dict[str, float]:
+    import math
+
+    two = bid > 0 and ask >= bid
+    mid = (bid + ask) / 2 if two else math.nan
+    return {"bid": bid, "ask": ask, "mid": mid, "spread_pct": (ask - bid) / mid * 100 if two else math.nan}
 
 
 def _standard_chain(df: pd.DataFrame) -> pd.DataFrame:
@@ -78,6 +90,12 @@ class TradeStationProvider:
         q = self.client.get_quotes([symbol])
         return float((q.get(symbol) or q.get(symbol.upper()))["last"])
 
+    def quote(self, symbol: str, as_of: date) -> dict[str, float]:
+        self._require_today(as_of)
+        q = self.client.get_quotes([symbol])
+        q = q.get(symbol) or q.get(symbol.upper()) or {}
+        return _quote_dict(float(q.get("bid", float("nan"))), float(q.get("ask", float("nan"))))
+
     def expirations(self, underlying: str, as_of: date, max_dte: int = 120) -> list[date]:
         self._require_today(as_of)
         df = self.client.list_expirations(underlying, today=as_of)
@@ -103,6 +121,12 @@ class PolygonProvider:
 
     def spot(self, symbol: str, as_of: date) -> float:
         return self.hist.underlying_close(symbol, as_of, adjusted=False)
+
+    def quote(self, symbol: str, as_of: date) -> dict[str, float]:
+        q = self.hist.quotes_on([symbol], as_of)
+        if not len(q) or not bool(q["has_quote"].iloc[0]):
+            return _quote_dict(float("nan"), float("nan"))
+        return _quote_dict(float(q["bid"].iloc[0]), float(q["ask"].iloc[0]))
 
     def expirations(self, underlying: str, as_of: date, max_dte: int = 120) -> list[date]:
         c = self.hist.list_contracts(underlying, as_of, as_of, as_of + timedelta(days=max_dte))

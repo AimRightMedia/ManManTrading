@@ -95,7 +95,8 @@ credit spreads / iron condors), `asymmetric` 35% (debit spreads, reward:risk ≥
 │   ├── regime/              features.py · hmm_regime.py (forward filter) · engine.py (rolling)
 │   ├── greeks/              black_scholes.py (price, Greeks, IV) · chain.py (enrich, smile, IV rank)
 │   │                        probability.py · structure_math.py (legs, economics, selection) · rates.py
-│   ├── universe/            liquidity screening
+│   ├── universe/            universe.py (hard gates) · factors.py · screener.py (regime blend, hysteresis)
+│   │                        sources.py (membership, earnings) · iv_history.py
 │   ├── signals/             per-sleeve signals
 │   ├── structures/          defined-risk structure construction
 │   ├── analyst/             LLM reviewer, veto-only, own audit log
@@ -202,6 +203,33 @@ yield, plus implied vol, using only `scipy.stats.norm`. The data providers suppl
   reward:risk and risk-neutral probability of profit.
 - **Rates and dividends:** the risk-free rate and dividend yields come from `pricing` in
   `settings.yaml`; a rate curve can replace the constant without code changes.
+
+## Universe and screener
+
+`adesk/universe/` turns the base list into a short list, tradeability first and edge second:
+
+- **Hard gates, in order:**
+  1. exclusions
+  2. data present on the date
+  3. trailing dollar volume
+  4. *unadjusted* price
+  5. stock spread
+  6. then, for options eligibility, ATM open interest at the target DTE (historically a flagged
+     volume proxy, since Polygon has no historical OI)
+  7. ATM option spread
+- **Factors:** 15 point-in-time factors covering trend, momentum, mean reversion, volatility,
+  quality, relative strength, flow and IV. Each is computed from a fixed trailing window, is
+  scale-invariant (so split re-adjustment can't leak), and is ranked cross-sectionally.
+- **Regime blend:** per-regime weights live in `settings.yaml` (`screener.regime_weights`). The
+  composite blends regime scores by the regime *probabilities*; a crash policy returns a
+  defensive short list or nothing.
+- **Hysteresis:** new names need the top 20% to enter; names already recommended stay while
+  above the 60th percentile.
+- **Audit:** every run logs every symbol, including the ones screened out and why, to
+  `state/audit/screener.jsonl`.
+- **Backtests need membership history:** a static ticker list is survivorship-biased for past
+  dates. Use `universe.source: membership_file` with dated constituents
+  (`config/universe_membership.example.csv`).
 
 ## Audit trail and state
 

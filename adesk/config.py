@@ -63,6 +63,12 @@ REQUIRED_SETTINGS: tuple[str, ...] = (
     "universe.min_option_open_interest",
     "universe.max_bid_ask_spread_pct_of_mid",
     "universe.max_names_per_sector",
+    "universe.max_equity_spread_pct",
+    "universe.option_gate_target_dte",
+    "screener.top_n",
+    "screener.hysteresis.enter_rank",
+    "screener.hysteresis.exit_rank",
+    "screener.regime_weights",
     "regime.n_states",
     "regime.labels",
     "regime.proxy",
@@ -126,6 +132,7 @@ REQUIRED_SETTINGS: tuple[str, ...] = (
     "paths.audit_log",
     "paths.analyst_audit_log",
     "paths.model_dir",
+    "paths.screen_audit_log",
     "data.cache.db_path",
     "logging.level",
 )
@@ -292,6 +299,17 @@ def validate(settings: Mapping[str, Any], env: Mapping[str, str]) -> list[str]:
                 unknown = sorted(set(allowed or []) - label_set)
                 if unknown:
                     problems.append(f"{sleeve}.allowed_regimes references unknown regime label(s) {unknown}")
+
+    # 5b. screener weights must exist for every regime label
+    ok_w, rw = _lookup(settings, "screener.regime_weights")
+    if ok_w and label_set is not None and isinstance(rw, Mapping):
+        missing_w = sorted(label_set - set(rw))
+        if missing_w:
+            problems.append(f"screener.regime_weights has no weights for regime(s) {missing_w}")
+        ok_e, er = _lookup(settings, "screener.hysteresis.enter_rank")
+        ok_x, xr = _lookup(settings, "screener.hysteresis.exit_rank")
+        if ok_e and ok_x and xr > er:
+            problems.append("screener.hysteresis.exit_rank must be <= enter_rank")
 
     # 6. ordered ranges
     for lo, hi in (

@@ -127,6 +127,16 @@ def to_polygon_ticker(symbol: str) -> str:
     return parse_osi(symbol).polygon
 
 
+def _normalize_ticker(t: str) -> str:
+    """Option symbols -> ``O:`` form; anything else is a stock ticker (upper-cased)."""
+    if t.startswith("O:"):
+        return t
+    try:
+        return to_polygon_ticker(t)
+    except ValueError:
+        return t.strip().upper()
+
+
 def _ns(dt: datetime) -> int:
     return int(dt.timestamp() * 1_000_000_000)
 
@@ -447,8 +457,11 @@ class PolygonHistorical:
         return pd.DataFrame(rows, columns=["underlying", "as_of", "ticker", "expiration", "strike", "option_right", "shares_per_contract", "exercise_style", "primary_exchange"])
 
     def quotes_on(self, tickers: Iterable[str], session: date) -> pd.DataFrame:
-        """Snapshot NBBO for each ticker on ``session`` (cache-first; one call per uncached ticker)."""
-        tickers = [to_polygon_ticker(t) if not t.startswith("O:") else t for t in tickers]
+        """Snapshot NBBO for each ticker on ``session`` (cache-first; one call per uncached ticker).
+
+        Works for option contracts (OSI/Polygon form) and plain stock tickers alike.
+        """
+        tickers = [_normalize_ticker(t) for t in tickers]
         if not tickers:
             return pd.DataFrame(columns=["ticker", "session", "has_quote", "bid", "ask", "bid_size", "ask_size", "quote_ts"])
         if not mcal.is_trading_day(session):

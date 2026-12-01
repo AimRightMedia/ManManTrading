@@ -66,8 +66,9 @@ pricing:
 # universe -- what is eligible to be recommended at all
 # -----------------------------------------------------------------------------
 universe:
-  source: tickers                # tickers = use `tickers` below; index = use `index` membership.
-  index: SP500                   # Index membership when source is `index` (SP500 | NDX100). Ignored otherwise.
+  source: tickers                # tickers = the explicit list below (fine live; SURVIVORSHIP-BIASED for past dates)
+                                 # membership_file = dated constituents CSV (use for backtests; see config/universe_membership.example.csv)
+  membership_file: config/universe_membership.csv
   tickers:                       # Explicit list when source is `tickers`. Keep it liquid; ETFs are fine.
     - SPY
     - QQQ
@@ -79,14 +80,45 @@ universe:
     - GOOGL
     - META
     - JPM
+  sectors:                       # Sector per symbol (sector cap, relative strength vs sector). Membership-file sectors override.
+    SPY: etf
+    QQQ: etf
+    IWM: etf
+    AAPL: technology
+    MSFT: technology
+    NVDA: technology
+    AMZN: consumer_discretionary
+    GOOGL: communication_services
+    META: communication_services
+    JPM: financials
+  sector_etfs:                   # Sector -> ETF used for the rs_sector factor.
+    technology: XLK
+    communication_services: XLC
+    consumer_discretionary: XLY
+    consumer_staples: XLP
+    financials: XLF
+    health_care: XLV
+    industrials: XLI
+    energy: XLE
+    utilities: XLU
+    materials: XLB
+    real_estate: XLRE
   exclude: []                    # Tickers never to recommend (e.g. employer stock, names you are restricted in).
-  min_avg_dollar_volume: 50000000   # Min 20-day average dollar volume (USD). Safe range: 20M-500M. Lower = worse fills.
+  # --- hard gates (applied in this order, before any scoring) ---
+  min_avg_dollar_volume: 50000000   # Min trailing average dollar volume (USD). Safe range: 20M-500M. Lower = worse fills.
   avg_volume_lookback_days: 20      # Window for the average above. Safe range: 10-60.
-  min_price: 20.0                   # Min underlying price (USD). Safe range: 10-50. Avoids low-priced, gappy names.
-  min_option_open_interest: 500     # Min open interest on EVERY leg considered. Safe range: 250-5000.
-  max_bid_ask_spread_pct_of_mid: 10.0  # Max (ask - bid) / mid, percent, per leg. Safe range: 3-15. Lower = better fills, fewer candidates.
-  max_names_per_sector: 3           # Max distinct underlyings per sector in the eligible universe. Safe range: 2-6.
-  exclude_earnings_within_days: 7   # Skip names with earnings inside this many days (event risk). Safe range: 5-14. 0 disables.
+  min_price: 20.0                   # Min UNADJUSTED price on the screen date (USD). Safe range: 10-50. Avoids low-priced, gappy names.
+  max_equity_spread_pct: 0.10       # Max stock NBBO spread, % of mid (0.10 = 10 bps). Safe range: 0.03-0.30.
+  min_option_open_interest: 500     # Options gate: median OI of the ATM contracts at the target DTE. Also the per-leg minimum. Safe range: 250-5000.
+  max_bid_ask_spread_pct_of_mid: 10.0  # Options gate: median ATM spread, % of mid. Also the per-leg maximum. Safe range: 3-15.
+  option_gate_target_dte: 35        # Expiration nearest this DTE is used for the options gates. Safe range: 21-60.
+  option_gate_strikes: 2            # Strikes on each side of spot (calls and puts) that define "ATM" for the gates. Safe range: 1-5.
+  min_option_volume_proxy: 100      # Historical chains carry no OI: then require this much total ATM daily volume instead (flagged oi_proxy).
+  max_names_per_sector: 3           # Max names per sector on the screener short list. Safe range: 2-6.
+  # --- earnings ---
+  earnings_file: config/earnings.csv   # symbol,date CSV (see config/earnings.example.csv). Missing file = no earnings info.
+  earnings_known_days_ahead: 45     # A date further than this after the screen date counts as unknown (point-in-time). Safe range: 30-60.
+  earnings_flag_within_days: 7      # Flag (not exclude) names with earnings within this many days; strategies decide. Safe range: 5-14.
 
 # -----------------------------------------------------------------------------
 # data -- provider endpoints and client behavior
@@ -147,6 +179,55 @@ regime:
   n_iter: 200                    # EM iterations per fit. Safe range: 100-500.
   random_seed: 42                # Reproducible fits (required for the look-ahead test to be exact).
   n_fit_restarts: 5              # Random restarts; best log-likelihood kept. Safe range: 3-20.
+
+# -----------------------------------------------------------------------------
+# screener -- regime-conditional multi-factor short list (adesk/universe/screener.py)
+# Factor ranks are cross-sectional percentiles (0-100). Per regime, score =
+# weighted mean of factor ranks (a NEGATIVE weight uses 100 - rank). The final
+# composite blends the regime scores by the regime PROBABILITY vector.
+# -----------------------------------------------------------------------------
+screener:
+  top_n: 15                      # Max names on the short list. Safe range: 5-30.
+  min_factor_coverage: 0.7       # Share of a regime's weight a name must have data for, else not scored. Safe range: 0.5-0.9.
+  crash_policy: defensive        # defensive = only crash-weighted ranking, few names; empty = no candidates at all.
+  crash_gate_probability: 0.5    # Crash policy applies when p(crash) >= this. Safe range: 0.3-0.7.
+  crash_max_candidates: 3        # List size under the defensive crash policy. Safe range: 0-5.
+  hysteresis:
+    enter_rank: 80               # New names need composite percentile >= this (top 20%). Safe range: 70-95.
+    exit_rank: 60                # Names already recommended/held stay while >= this. Must be <= enter_rank. Safe range: 40-80.
+  regime_weights:                # Factors: ma_alignment adx_trend momentum oversold_z oversold_rsi low_vol atr_percentile
+                                 # drawdown_resilience rs_market rs_sector rel_volume obv_slope iv_rank iv_percentile iv_rv_spread
+    crash:                       # Defensive: calm, resilient names that are holding up.
+      low_vol: 1.0
+      drawdown_resilience: 1.0
+      rs_market: 0.5
+    bear:                        # Volatility and quality; rich premium helps hedged structures.
+      low_vol: 1.0
+      drawdown_resilience: 1.0
+      rs_market: 0.6
+      iv_rank: 0.5
+      iv_rv_spread: 0.4
+    range:                       # Mean reversion + rich implied vol (premium selling).
+      oversold_z: 1.0
+      oversold_rsi: 0.8
+      iv_rank: 0.8
+      iv_rv_spread: 0.8
+      drawdown_resilience: 0.3
+    bull:                        # Trend and momentum leaders with supportive flow.
+      ma_alignment: 1.0
+      adx_trend: 0.6
+      momentum: 1.0
+      rs_market: 0.7
+      rs_sector: 0.4
+      obv_slope: 0.3
+      rel_volume: 0.2
+    euphoria:                    # Momentum, tempered by preferring calmer names.
+      momentum: 1.0
+      ma_alignment: 0.7
+      rs_market: 0.5
+      obv_slope: 0.3
+      low_vol: 0.3
+      iv_rv_spread: 0.2
 
 # -----------------------------------------------------------------------------
 # sleeves -- risk-budget split. allocation_pct must sum to 100.
@@ -336,6 +417,7 @@ paths:
   history_db: state/history.duckdb              # DuckDB recommendation history.
   audit_log: state/audit/recommendations.jsonl  # Append-only, every recommendation ever produced. Never edit or delete.
   analyst_audit_log: state/audit/analyst.jsonl  # Append-only, every analyst prompt/response.
+  screen_audit_log: state/audit/screener.jsonl  # Append-only, every screener run incl. names screened out and why.
   model_dir: state/models                       # Persisted regime models.
 
 # -----------------------------------------------------------------------------

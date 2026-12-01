@@ -1,0 +1,16 @@
+# Point-in-time universe membership for backtests (universe.source: membership_file).
+# One row per membership spell. end_date blank = still a member. Include names that were
+# later removed or delisted -- omitting them is exactly the survivorship bias this file exists to prevent.
+# Source this from your index provider's historical constituent changes. The rows below are
+# only the current default tickers, with placeholder start dates.
+symbol,start_date,end_date,sector
+SPY,2000-01-03,,etf
+QQQ,2000-01-03,,etf
+IWM,2000-05-26,,etf
+AAPL,2000-01-03,,technology
+MSFT,2000-01-03,,technology
+NVDA,2000-01-03,,technology
+AMZN,2000-01-03,,consumer_discretionary
+GOOGL,2004-08-19,,communication_services
+META,2012-05-18,,communication_services
+JPM,2000-01-03,,financials

@@ -45,6 +45,7 @@ def compare_baselines(nested: NestedResult, fixed: Evaluation, leaky: Evaluation
         "nested_vs_fixed_bootstrap": boot, "deflated_sharpe_nested": dsr,
         "leaky_params": leaky.params.label(),
     }
+    out["prefer_defaults"] = bool(gain[1] <= 0 or not (boot["p_value"] <= 0.10))
     if gain[1] <= 0:
         out["verdict"] = (f"Optimization did NOT beat the never-optimized defaults out of sample (Sharpe {n['sharpe']:.2f} vs {f['sharpe']:.2f}). "
                           "Use the defaults: the search added parameters and removed nothing but confidence.")
@@ -129,19 +130,23 @@ def sensitivity(opt: Optimizer, chosen: ParamSet) -> tuple[pd.DataFrame, dict[st
     evs = opt.full_span(list(uniq), kind="sensitivity")
     by = {e.params: e for e in evs}
     rows = [{"dimension": n, "value": v, "chosen": chosen.as_dict()[n] == v, "score": by[p].metrics["score"], "valid": by[p].metrics["valid"],
+             "raw_score": by[p].metrics.get("raw_score", math.nan),
              "cagr": by[p].metrics["cagr"], "sharpe": by[p].metrics["sharpe"], "max_drawdown": by[p].metrics["max_drawdown"]} for n, v, p in sweeps]
     tab = pd.DataFrame(rows)
     flags = {}
     for n, g in tab.groupby("dimension", sort=False):
         g = g.reset_index(drop=True)
         i = int(g.index[g["chosen"]][0])
+        raw = g["raw_score"].astype(float).to_numpy()
         sc = g["score"].astype(float).fillna(-np.inf).to_numpy()
         c = sc[i]
         nb = [sc[j] for j in (i - 1, i + 1) if 0 <= j < len(sc)]
-        if np.all(np.isfinite(sc)) and np.ptp(sc) < 1e-9:
+        if np.all(np.isfinite(raw)) and np.ptp(raw) < 1e-9:
             flags[n] = "INERT: no effect anywhere in its range on this data -- tuning it is pure multiple-testing cost"
         elif not math.isfinite(c):
-            flags[n] = "INVALID at the chosen value"
+            nv = int(g["valid"].sum())
+            flags[n] = (f"INVALID at the chosen value (drawdown >= ceiling); {nv}/{len(g)} values valid; "
+                        f"raw CAGR/DD spread {np.nanmin(raw):+.2f}..{np.nanmax(raw):+.2f}")
         elif c <= 0:
             flags[n] = "no positive plateau (chosen value scores <= 0)"
         elif any(x < 0.5 * c for x in nb):
@@ -164,9 +169,12 @@ def plot_sensitivity(tab: pd.DataFrame, flags: Mapping[str, str], path: Path) ->
     for ax, d in zip(axes[0], dims):
         g = tab[tab["dimension"] == d]
         x = list(range(len(g)))
-        ax.plot(x, g["score"].astype(float), marker="o")
+        y = g["raw_score"].astype(float)   # raw ratio so invalid (DD-breaching) points still show the shape
+        ax.plot(x, y, marker="o")
+        bad = ~g["valid"].to_numpy(dtype=bool)
+        ax.scatter([xi for xi, b in zip(x, bad) if b], y[bad], marker="x", color="grey", zorder=3)
         ch = int(np.where(g["chosen"].to_numpy())[0][0])
-        ax.scatter([ch], [g["score"].astype(float).iloc[ch]], s=120, facecolors="none", edgecolors="red")
+        ax.scatter([ch], [y.iloc[ch]], s=120, facecolors="none", edgecolors="red")
         ax.set_xticks(x, [str(v) for v in g["value"]], rotation=30, fontsize=7)
         ax.set_title(f"{d}\n{flags[d].split(':')[0]}", fontsize=8)
         ax.axhline(0, color="grey", lw=0.5)

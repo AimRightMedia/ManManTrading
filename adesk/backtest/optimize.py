@@ -55,6 +55,9 @@ class Objective:
     def score(self, curve: pd.DataFrame, trades: pd.DataFrame, start_equity: float) -> dict[str, Any]:
         p = M.performance(curve, trades, start_equity)
         out = {k: p[k] for k in ("total_return", "cagr", "sharpe", "max_drawdown", "trades", "win_rate", "profit_factor", "exposure")}
+        # the ratio before the validity gate: never used to SELECT a valid config, only for diagnostics (sensitivity shape,
+        # the leaky baseline when nothing is valid)
+        out["raw_score"] = float(p["cagr"] / max(p["max_drawdown"], self.dd_floor))
         if p["max_drawdown"] >= self.dd_ceiling:
             return {**out, "valid": False, "score": None, "reason": f"drawdown {p['max_drawdown']:.1%} >= {self.dd_ceiling:.0%} full-stop ceiling"}
         if p["trades"] < self.min_trades:
@@ -252,12 +255,23 @@ def _job(args: tuple) -> Evaluation:
     return _CTX.run_segments(params, segments, base_cfg, variant, window)
 
 
+def _worker_init() -> None:
+    """Forked workers must not share the parent's RotatingFileHandler: concurrent rollovers race on the rename and
+    raise. Workers keep console/other handlers; the optimizer's own JSONL log is written by the parent."""
+    import logging
+
+    for name in ("adesk", ""):
+        lg = logging.getLogger(name)
+        for h in [h for h in lg.handlers if isinstance(h, logging.FileHandler)]:
+            lg.removeHandler(h)
+
+
 def run_parallel(ctx: Context, jobs: list[tuple], processes: int) -> list[Evaluation]:
     global _CTX
     _CTX = ctx
     if processes <= 1 or len(jobs) <= 1:
         return [_job(j) for j in jobs]
-    with mp.get_context("fork").Pool(min(processes, len(jobs))) as pool:
+    with mp.get_context("fork").Pool(min(processes, len(jobs)), initializer=_worker_init) as pool:
         return pool.map(_job, jobs, chunksize=1)
 
 
@@ -355,8 +369,12 @@ class Optimizer:
     def leaky_global(self, candidates: Sequence[ParamSet] | None = None) -> tuple[Evaluation, list[Evaluation]]:
         """THE LEAK, on purpose: pick the configuration with the best score on the very out-of-sample data it is reported on."""
         evs = self.full_span(list(candidates or self.candidates()), kind="leaky_global")
-        valid = [e for e in evs if e.metrics["valid"]] or evs
-        return max(valid, key=lambda e: e.metrics["score"] if e.metrics["score"] is not None else -1e9), evs
+        valid = [e for e in evs if e.metrics["valid"]]
+        if valid:
+            return max(valid, key=lambda e: e.metrics["score"]), evs
+        # nothing survives the ceiling on the full span: the leak still picks the best-looking curve (raw ratio),
+        # otherwise the "biased" baseline would silently collapse into the fixed default and hide the premium
+        return max(evs, key=lambda e: e.metrics.get("raw_score", -1e9)), evs
 
 
 def make_context_folds(start: date, end: date, is_days: int, oos_days: int) -> list[Fold]:
@@ -382,7 +400,7 @@ def prewarm_factor_cache(screener: Any, clock: Any, dates: Sequence[date], cache
     todo = [d for d in dates if d not in cache]
     _WARM = (screener, clock)
     if processes > 1 and len(todo) > 1:
-        with mp.get_context("fork").Pool(processes) as pool:
+        with mp.get_context("fork").Pool(processes, initializer=_worker_init) as pool:
             for d, tab in pool.imap_unordered(_warm_one, todo, chunksize=4):
                 cache[d] = tab
     else:

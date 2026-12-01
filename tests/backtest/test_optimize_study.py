@@ -71,3 +71,12 @@ def test_check4_robustness_and_written_settings(study):
     assert text.startswith(PROVENANCE_BEGIN) and "monte_carlo_max_dd" in text and "out_of_sample_span" in text
     load_config(out / "settings.optimized.yaml", Path("/nonexistent.env"), environ=DUMMY_ENV)    # the system loads it cleanly
     assert PROVENANCE_BEGIN not in SETTINGS_PATH.read_text()                                     # live settings untouched
+
+
+def test_final_config_follows_the_checkpoint2_verdict(study):
+    res, _, _ = study
+    if res["compare"]["prefer_defaults"]:
+        assert res["final"] == res["space"].default()      # never adopt a search result the verdict rejected
+    else:
+        assert res["final"] == res["nested"].final_params
+    assert "raw_score" in res["sensitivity"].columns

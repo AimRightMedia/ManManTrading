@@ -74,7 +74,8 @@ def run_study(ctx: Context, proxy_close: pd.Series, o: Mapping[str, Any], out: P
     for c in nested.choices:
         emit(f"    fold {c['fold']} {c['oos']}: {c['params'].label()}  (IS score {c['is_score']}, {c['valid']}/{c['of']} valid)")
     emit(f"\n  OVERFIT PREMIUM (leaky - nested): CAGR {cmp_['overfit_premium_cagr']:+.2%}, Sharpe {cmp_['overfit_premium_sharpe']:+.2f}, "
-          f"objective {cmp_['overfit_premium_score']:+.3f}")
+          + (f"objective {cmp_['overfit_premium_score']:+.3f}" if cmp_['overfit_premium_score'] == cmp_['overfit_premium_score']
+             else "objective n/a (a side breaches the drawdown ceiling)"))
     emit(f"  leaky global beats nested: {cmp_['leaky_beats_nested']}  (leaky chose: {cmp_['leaky_params']})")
     b = cmp_["nested_vs_fixed_bootstrap"]
     emit(f"  nested - fixed: CAGR {cmp_['nested_minus_fixed_cagr']:+.2%}, Sharpe {cmp_['nested_minus_fixed_sharpe']:+.2f} "
@@ -111,8 +112,13 @@ def run_study(ctx: Context, proxy_close: pd.Series, o: Mapping[str, Any], out: P
 
     # ------------------------------------------------------------ CHECK 4
     emit("\n=== Checkpoint 4: robustness of the final configuration ===")
-    final = nested.final_params
-    emit(f"  final configuration (chosen on the most recent in-sample window): {final.label()}")
+    if cmp_.get("prefer_defaults"):
+        final = space.default()
+        emit(f"  final configuration: DEFAULTS (checkpoint 2 verdict -- nested did not credibly beat them): {final.label()}")
+        emit(f"    (the last fold's in-sample pick, NOT adopted: {nested.final_params.label()})")
+    else:
+        final = nested.final_params
+        emit(f"  final configuration (chosen on the most recent in-sample window): {final.label()}")
     stab = pd.DataFrame([c["params"].as_dict() for c in nested.choices])
     emit("  selection stability across folds (share of folds choosing each value):")
     for col in stab:
@@ -120,7 +126,7 @@ def run_study(ctx: Context, proxy_close: pd.Series, o: Mapping[str, Any], out: P
     sens, flags = OR.sensitivity(opt, final)
     emit("\n  sensitivity (each dimension swept, others at the final values; full OOS span -- diagnostic only):")
     for dim, g in sens.groupby("dimension", sort=False):
-        cells = "  ".join(f"{'*' if r.chosen else ''}{r.value}: {('%.3f' % r.score) if r.valid else 'INVALID'}" for r in g.itertuples())
+        cells = "  ".join(f"{'*' if r.chosen else ''}{r.value}: {('%.3f' % r.score) if r.valid else ('%+.3f(DD>ceil)' % r.raw_score)}" for r in g.itertuples())
         emit(f"    {dim:<22}{cells}    -> {flags[dim]}")
     png = OR.plot_sensitivity(sens, flags, out / "sensitivity.png")
     emit(f"  surface plot: {png}")
@@ -138,7 +144,8 @@ def run_study(ctx: Context, proxy_close: pd.Series, o: Mapping[str, Any], out: P
     pm = M.performance(nested.oos.curve, nested.oos.trades, nested.oos.start_equity)
     prov = {
         "data_source": data_label,
-        "method": f"nested walk-forward, {len(ctx.folds)} folds, IS 252 / OOS 126 sessions, {len(cands)} configurations per fold",
+        "method": (f"nested walk-forward, {len(ctx.folds)} folds, {len(cands)} configurations per fold; "
+                   + ("defaults kept (optimization did not credibly beat them OOS)" if cmp_.get("prefer_defaults") else "last fold's in-sample choice")),
         "in_sample_span": f"{ctx.folds[0].is_start}..{ctx.folds[-1].is_end}",
         "out_of_sample_span": f"{ctx.folds[0].oos_start}..{ctx.folds[-1].oos_end}",
         "oos_metrics": f"CAGR {pm['cagr']:+.2%}, Sharpe {pm['sharpe']:.2f}, maxDD {pm['max_drawdown']:.1%}, trades {pm['trades']}",

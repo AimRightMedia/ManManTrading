@@ -44,7 +44,7 @@ def blended(cfg: StrategyConfig) -> StrategyConfig:
 
 
 # ---- Sleeve 1 structures
-def put_credit_only(cfg: StrategyConfig) -> StrategyConfig:
+def bullish_credit_only(cfg: StrategyConfig) -> StrategyConfig:
     """Every income entry becomes a put credit spread (no alternatives) -- including in bear regimes, by design of the test."""
     def f(r, e):
         if e["sleeve"] == "income":
@@ -87,7 +87,7 @@ def regime_selected(cfg: StrategyConfig) -> StrategyConfig:
 
 
 HORIZON_VARIANTS: dict[str, Callable[[StrategyConfig], StrategyConfig]] = {"swing": swing, "position": position, "blended": blended}
-S1_VARIANTS: dict[str, Callable[[StrategyConfig], StrategyConfig]] = {"put_credit_only": put_credit_only, "iron_condor_only": iron_condor_only,
+S1_VARIANTS: dict[str, Callable[[StrategyConfig], StrategyConfig]] = {"put_credit_only": bullish_credit_only, "iron_condor_only": iron_condor_only,
                                                                      "s1_regime_selected": regime_selected}
 S2_VARIANTS: dict[str, Callable[[StrategyConfig], StrategyConfig]] = {"debit_verticals_only": debit_verticals_only, "diagonals_only": diagonals_only,
                                                                      "s2_regime_selected": regime_selected}

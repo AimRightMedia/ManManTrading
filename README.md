@@ -345,6 +345,35 @@ with a size and a reason. The risk layer is always allowed to say no.
   Every decision is audited.
   Checkpoints: `python scripts/risk_checkpoints.py`.
 
+## Backtester (walk-forward, out-of-sample only)
+
+`python main.py backtest --start 2019-01-02 --end 2025-12-31` replays the whole live pipeline on Polygon history.
+Only the stitched **out-of-sample** curve is reported. In-sample numbers are kept only to measure how much they degrade.
+
+- **Event-driven:** decisions are made at each bar's close; equities fill at the next open and option legs at the next
+  session's real bid/ask. A fill stamped at or before its decision raises `SameBarFillError`.
+- **No look-ahead:** the decision side only sees a guarded provider, and asking it for anything dated after the bar raises `LookAheadError`.
+- **Options:**
+  - Every leg fills at mid ± 25% of the half-spread against you (50% for spreads wider than 10% of mid), plus commission.
+  - Positions are re-marked and Greeks recomputed every day.
+  - At expiry, OTM legs expire and ITM legs are exercised or assigned. Leftover shares (pin risk) are sold at the next open, gap included.
+  - Exits use the structure engine's own rules, rebuilt from actual fill prices: 50% of credit, 2× credit stop, 21-DTE exit, and Sleeve 2's own time exit.
+- **Missing quotes:** an entry with no quote is skipped and logged. Alternatively, `missing_chain_policy: reprice` prices it with Black-Scholes and flags the trade.
+  An open position without a quote is managed on a flagged model mark, and its exit waits until real quotes return. Nothing is silently interpolated.
+- **Costs** are paid inside the equity curve on every fill (`backtest.costs` in `settings.yaml`).
+- **Walk-forward:** each fold fits the HMM on data up to the in-sample end and tries every `walk_forward.grid` configuration in-sample.
+  It then trades the best configuration out-of-sample with **frozen** parameters; any change mid-segment raises `ParameterFreezeError`.
+  All three sleeves and the risk layer run together on one continuous book.
+- **Analyst:** `disabled`, or `fixture` (cached point-in-time decisions dated on the decision day). A live analyst is refused.
+- **Report:** `reports/backtest_*/report.txt` contains:
+  - out-of-sample metrics vs SPY buy-and-hold over the identical sessions;
+  - breakdowns by regime (the regime acted on), by sleeve (with correlation) and by month;
+  - options stats (premium captured vs paid, DTE held, assignments, % of max profit);
+  - an overfit diagnostic (parameters tuned, IS→OOS degradation, deflated Sharpe);
+  - a list of where the system underperforms;
+  - a SUSPECTED LEAK warning if OOS CAGR exceeds the 60% top of the design range.
+- Checkpoints (synthetic market, offline): `python scripts/backtest_checkpoints.py [--quick]`.
+
 ## Audit trail and state
 
 - `state/audit/recommendations.jsonl` — one JSON line per recommendation ever produced,

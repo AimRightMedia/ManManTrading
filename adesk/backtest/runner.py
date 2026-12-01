@@ -1,0 +1,90 @@
+"""`python main.py backtest`: wire the real (Polygon, point-in-time) data layer into the walk-forward harness."""
+
+from __future__ import annotations
+
+import json
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from adesk.backtest.costs import CostModel
+from adesk.backtest.data import Clock, GuardedProvider, MarketData
+from adesk.backtest.engine import Backtester, EngineSettings
+from adesk.backtest.report import Report, build_report
+from adesk.backtest.strategy import FixtureAnalyst, StrategyConfig, StrategyParams, SystemStrategy
+from adesk.backtest.walkforward import WalkForward, WalkForwardConfig, WalkForwardResult
+from adesk.logging_setup import get_logger
+
+log = get_logger(__name__)
+
+
+def _components(config: Any) -> dict[str, Any]:
+    from adesk.greeks.rates import dividend_yields_from_settings, rate_source_from_settings
+    from adesk.rank.slate import RankerConfig
+    from adesk.regime.hmm_regime import RegimeConfig
+    from adesk.risk.limits import RiskLimits
+    from adesk.signals.equity import EquityConfig
+    from adesk.structures.engine import OptionsConfig
+
+    bt = config.section("backtest")
+    pricing = config.section("pricing")
+    return {
+        "regime": RegimeConfig.from_settings(dict(config.section("regime"))),
+        "strategy": StrategyConfig(tuple(bt.get("sleeves", ("income", "asymmetric", "equity"))), EquityConfig.from_config(config), OptionsConfig.from_config(config),
+                                   RankerConfig.from_config(config), RiskLimits.from_settings(dict(config.section("risk")), dict(config.section("sleeves"))),
+                                   int(bt.get("rebalance_every", 1)), market_proxy=config.get("regime.proxy", "SPY")),
+        "grid": tuple(StrategyParams(**g) for g in (bt.get("walk_forward", {}).get("grid") or [{}])),
+        "costs": CostModel.from_settings(bt.get("costs", {})),
+        "engine": EngineSettings(rate_source_from_settings(pricing).rate(0.1), {**dividend_yields_from_settings(pricing).yields},
+                                 bt.get("missing_chain_policy", "skip"), bt.get("residual_shares", "next_open")),
+        "wf": bt.get("walk_forward", {}),
+        "analyst": FixtureAnalyst.from_jsonl(config.root / bt["analyst_fixture"]) if bt.get("analyst", "disabled") == "fixture" else None,
+    }
+
+
+def run_backtest(config: Any, start: date, end: date, initial_equity: float, provider: Any | None = None, out_dir: Path | None = None,
+                 progress: Any = print) -> tuple[WalkForwardResult, Report]:
+    from adesk.universe.screener import ScreenConfig, Screener
+    from adesk.universe.universe import UniverseBuilder
+
+    c = _components(config)
+    if provider is None:
+        from adesk.data.polygon import PolygonHistorical
+        from adesk.data.provider import PolygonProvider
+
+        provider = PolygonProvider(PolygonHistorical.from_config(config))
+    hist_days = int(c["regime"].train_lookback_days * 1.6) + 800
+    md = MarketData(provider, start, end, history_days=hist_days)
+
+    def make(params: StrategyParams, regime: Any) -> Backtester:
+        guarded = GuardedProvider(md, Clock())
+        builder = UniverseBuilder.from_config(config, guarded)
+        builder.today = end
+        iv = _iv_source(config, guarded)
+        screener = Screener(builder, ScreenConfig.from_config(config), iv)
+        strat = SystemStrategy(screener, regime, c["strategy"], params, c["analyst"], builder.sectors, iv)
+        return Backtester(md, strat, c["costs"], initial_equity, c["engine"], guarded=guarded)
+
+    wfc = WalkForwardConfig(int(c["wf"].get("in_sample_days", 504)), int(c["wf"].get("out_of_sample_days", 126)), c["grid"], c["regime"])
+    proxy = md.bars(c["regime"].proxy)
+    wf = WalkForward(make, proxy, wfc, progress).run(start, end)
+    report = build_report(wf, proxy["close"], c["strategy"].risk)
+    out = Path(out_dir or config.root / "reports") / f"backtest_{datetime.now():%Y%m%d_%H%M%S}"
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "report.txt").write_text(report.text())
+    wf.curve.to_csv(out / "oos_equity_curve.csv")
+    wf.trades.to_csv(out / "trades.csv", index=False)
+    wf.fills.to_csv(out / "fills.csv", index=False)
+    wf.table().to_csv(out / "folds.csv", index=False)
+    progress(report.text())
+    progress(f"written to {out}")
+    return wf, report
+
+
+def _iv_source(config: Any, provider: Any) -> Any:
+    from adesk.greeks.rates import dividend_yields_from_settings, rate_source_from_settings
+    from adesk.universe.iv_history import ChainIVSource, IVHistoryStore
+
+    pricing = config.section("pricing")
+    store = IVHistoryStore(config.root / "cache" / "iv_history.duckdb")
+    return ChainIVSource(provider, store, rate_source_from_settings(pricing), dividend_yields_from_settings(pricing))

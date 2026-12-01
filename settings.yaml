@@ -488,6 +488,29 @@ backtest:
     strikes_per_expiration: 20   # Strikes nearest spot quoted per expiration (x2 for calls and puts). Safe range: 10-60.
     include_volume: false        # Also fetch each contract's daily volume (doubles option calls).
     every_n_days: 1              # Sample every n-th trading day (2-5 cuts cost for coarse research). 1 = every day.
+  # --- simulation (python main.py backtest). Only the walk-forward OUT-OF-SAMPLE curve is reported.
+  walk_forward:
+    in_sample_days: 504          # Sessions to fit the HMM on and select parameters. Safe range: 252-1008.
+    out_of_sample_days: 126      # Sessions traded with FROZEN parameters before refitting. Safe range: 21-252.
+    grid:                        # Configurations tried on each in-sample window (each one counts in the deflated Sharpe).
+      - {equity_min_conviction: 0.20, option_min_conviction: 0.25, regime_confidence_threshold: 0.50}
+      - {equity_min_conviction: 0.35, option_min_conviction: 0.40, regime_confidence_threshold: 0.50}
+      - {equity_min_conviction: 0.20, option_min_conviction: 0.25, regime_confidence_threshold: 0.65}
+  rebalance_every: 1             # Screen/propose every n sessions (management runs every session). >1 only for quick research.
+  sleeves: [income, asymmetric, equity]
+  missing_chain_policy: skip     # skip = do not trade (logged) | reprice = Black-Scholes at the last IV, FLAGGED on the trade.
+  residual_shares: next_open     # Shares left by assignment (pin risk): sold at the next open (realistic gap) | expiration_close.
+  analyst: disabled              # disabled | fixture (cached point-in-time decisions from analyst_fixture). Never live.
+  analyst_fixture: state/analyst_fixture.jsonl
+  costs:
+    option_per_contract: 0.65    # USD per contract per leg, every fill incl. exits.
+    option_spread_fraction: 0.25 # Fill at mid +/- this fraction of the half-spread, against you.
+    wide_spread_pct: 10.0        # Spreads wider than this % of mid...
+    wide_spread_fraction: 0.50   # ...fill at this fraction instead (worse).
+    equity_per_share: 0.005      # USD per share.
+    equity_min_per_order: 1.00
+    equity_slippage_bps: 5.0     # Equity fills at the next OPEN, this many bps against you.
+    assignment_fee: 0.0          # USD per assigned/exercised contract.
 
 # -----------------------------------------------------------------------------
 # paths -- relative to the project root

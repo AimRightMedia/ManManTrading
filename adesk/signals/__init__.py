@@ -1,1 +1,1 @@
-"""Deterministic signal generation per sleeve."""
+"""Equity signal layer: strategy archetypes, levels, regime orchestration (Sleeve 3)."""

@@ -103,7 +103,9 @@ REQUIRED_SETTINGS: tuple[str, ...] = (
     "equity.atr_period",
     "equity.atr_stop_multiple",
     "equity.trailing_stop.enabled",
-    "equity.allowed_regimes",
+    "equity.regime_strategies",
+    "equity.min_reward_to_risk",
+    "equity.confidence_threshold",
     "risk.per_trade_equity_risk_pct",
     "risk.max_loss_per_option_structure_pct",
     "risk.per_name_cap_pct",
@@ -310,6 +312,13 @@ def validate(settings: Mapping[str, Any], env: Mapping[str, str]) -> list[str]:
         ok_x, xr = _lookup(settings, "screener.hysteresis.exit_rank")
         if ok_e and ok_x and xr > er:
             problems.append("screener.hysteresis.exit_rank must be <= enter_rank")
+
+    # 5c. equity strategy map must cover every regime label
+    ok_es, es = _lookup(settings, "equity.regime_strategies")
+    if ok_es and label_set is not None and isinstance(es, Mapping):
+        miss = sorted(label_set - set(es))
+        if miss:
+            problems.append(f"equity.regime_strategies has no strategy for regime(s) {miss}")
 
     # 6. ordered ranges
     for lo, hi in (

@@ -146,6 +146,35 @@ def realtime_regime_series(
 
 
 # --------------------------------------------------------------------------
+# causal probability smoothing
+# --------------------------------------------------------------------------
+def smooth_probabilities(probs: pd.DataFrame, halflife_days: float) -> pd.DataFrame:
+    """Causal EMA of filtered regime probabilities (rows renormalized to 1).
+
+    The forward-filtered HMM posterior is usually very confident (max p ~ 0.98),
+    so it flips between regimes in a day or two and anything blended on it
+    snaps. An EMA over PAST probabilities only (``adjust=False``: value at t
+    uses rows <= t) lets downstream conviction move through regime changes
+    smoothly, at the cost of recognizing a new regime ~``halflife`` days later.
+    ``halflife_days <= 0`` returns the input unchanged.
+    """
+    if halflife_days <= 0:
+        return probs
+    sm = probs.ewm(halflife=halflife_days, adjust=False).mean()
+    return sm.div(sm.sum(axis=1), axis=0)
+
+
+def ema_update(previous: dict[str, float] | None, current: dict[str, float], halflife_days: float) -> dict[str, float]:
+    """One live step of :func:`smooth_probabilities` (state = yesterday's smoothed vector)."""
+    if previous is None or halflife_days <= 0:
+        return dict(current)
+    alpha = 1 - 0.5 ** (1 / halflife_days)
+    out = {k: (1 - alpha) * previous.get(k, 0.0) + alpha * current.get(k, 0.0) for k in current}
+    total = sum(out.values())
+    return {k: v / total for k, v in out.items()}
+
+
+# --------------------------------------------------------------------------
 # diagnostics
 # --------------------------------------------------------------------------
 def current_run_length(labels: pd.Series) -> int:

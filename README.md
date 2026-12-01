@@ -97,7 +97,8 @@ credit spreads / iron condors), `asymmetric` 35% (debit spreads, reward:risk ≥
 │   │                        probability.py · structure_math.py (legs, economics, selection) · rates.py
 │   ├── universe/            universe.py (hard gates) · factors.py · screener.py (regime blend, hysteresis)
 │   │                        sources.py (membership, earnings) · iv_history.py
-│   ├── signals/             per-sleeve signals
+│   ├── signals/             equity sleeve: strategies.py (trend, mean reversion, momentum, defensive)
+│   │                        levels.py (R:R gate, trailing stops) · equity.py (recommend_equity) · indicators.py
 │   ├── structures/          defined-risk structure construction
 │   ├── analyst/             LLM reviewer, veto-only, own audit log
 │   ├── risk/                sizing, limits, circuit breakers
@@ -230,6 +231,24 @@ yield, plus implied vol, using only `scipy.stats.norm`. The data providers suppl
 - **Backtests need membership history:** a static ticker list is survivorship-biased for past
   dates. Use `universe.source: membership_file` with dated constituents
   (`config/universe_membership.example.csv`).
+
+## Equity recommendations (Sleeve 3)
+
+`EquityEngine.recommend_equity(candidate, bars, regime, regime_probs)` is the single entry point.
+It returns an `EquityRecommendation` carrying direction, conviction, entry type and level (with
+an expiry), an ATR stop, a target, R:R, horizon, the strategy that fired and the regime
+context. Otherwise it returns `None`, and the rejection with its reason goes to the audit log.
+
+- **Strategy by regime:** `equity.regime_strategies`. Conviction is the probability-weighted
+  blend across regimes, using causally smoothed regime probabilities
+  (`regime.prob_smoothing_halflife_days`). It is scaled down when the regime is uncertain and
+  suppressed below a confidence floor.
+- **R:R gate:** no setup is emitted without a stop on the losing side, a sane stop distance and
+  R:R of at least `equity.min_reward_to_risk` (2.0).
+- **Earnings guard:** swing setups spanning earnings are rejected; position trades are flagged.
+- **Trailing stops:** `manage_position()` moves the stop to breakeven at 1R, then trails 2 ATR
+  under the high from 1.5R. The stop never loosens.
+- **No sizing, no orders:** this layer emits recommendations only.
 
 ## Audit trail and state
 

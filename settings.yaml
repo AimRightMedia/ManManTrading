@@ -171,6 +171,8 @@ regime:
   min_train_days: 504            # Bars (after the 252-bar feature warm-up) before the first fit. Safe range: 252-1260.
   retrain_frequency: monthly     # daily | weekly | monthly | quarterly. Refit on the first bar of each period. Safe: monthly.
   min_confidence: 0.60           # Max filtered probability needed to act. Below this, stand aside. Safe range: 0.5-0.8.
+  prob_smoothing_halflife_days: 2  # Causal EMA of regime probabilities fed to blending (filtered HMM posteriors are ~0/1 and snap).
+                                   # 0 disables. Larger = smoother transitions but a new regime (incl. crash) is recognized later. Safe range: 0-5.
   low_confidence_action: stand_aside  # stand_aside = no new recommendations; equity_only = only equity sleeve may run.
   duration_warning_multiple: 3.0 # Warn when the current regime has lasted > this x its historical duration. Safe range: 2-5.
   worst_state_max_ann_return: -0.15  # Lowest state is only a "real" crash if its ann. return is below this; else a semantic warning. Safe range: -0.4 to -0.1.
@@ -292,22 +294,48 @@ asymmetric:
 # equity -- long stock with ATR-based stops
 # -----------------------------------------------------------------------------
 equity:
-  long_only: true                # Only long equity. Shorting is out of scope.
-  signal:
-    trend_fast_ma: 50            # Fast moving-average length (days). Safe range: 20-100.
-    trend_slow_ma: 200           # Slow moving-average length (days). Safe range: 100-250.
-    breakout_lookback: 55        # Breakout above N-day high. Safe range: 20-100.
-    min_relative_strength_pct: 60  # Min RS percentile vs universe. Safe range: 50-90.
-  atr_period: 14                 # ATR length. Safe range: 10-20.
-  atr_stop_multiple: 1.75        # Initial stop = entry - multiple * ATR. Safe range: 1.5-2.0.
+  long_only: true                # Long equity only. Shorts are out of scope (strategies emit longs; hedges are long inverse ETFs).
+  regime_strategies:             # Regime -> strategy archetype. trend | mean_reversion | momentum | defensive
+    crash: defensive             # Usually nothing (defensive emits only for hedge_symbols).
+    bear: defensive
+    range: mean_reversion
+    bull: trend
+    euphoria: momentum
+  confidence_threshold: 0.5      # If the top regime probability is below this, conviction is scaled by p_max / threshold.
+  confidence_floor: 0.35         # Below this top-regime probability, emit nothing. Safe range: 0.25-0.5.
+  min_conviction: 0.20           # Blended conviction below this emits nothing. Safe range: 0.1-0.4.
+  atr_period: 14                 # ATR length for stops and trailing. Safe range: 10-20.
+  atr_stop_multiple: 1.75        # Default initial stop = entry - multiple x ATR (per-strategy override below). Safe range: 1.5-2.0.
+  min_reward_to_risk: 2.0        # Setups below this R:R are rejected with a logged reason. Safe range: 1.5-3.0.
+  max_stop_pct: 15.0             # Reject setups whose stop is further than this % from entry. Safe range: 8-20.
+  min_stop_atr: 0.5              # Reject stops tighter than this many ATRs (noise stops). Safe range: 0.3-1.0.
+  entry_valid_days: 3            # Limit / stop-entry recommendations expire after this many sessions. Safe range: 1-5.
+  max_holding_days: 60           # Time-exit alert after this many sessions. Safe range: 20-126.
   trailing_stop:
-    enabled: true                # Ratcheting trailing stop (never loosens).
-    activate_after_r: 1.0        # Start trailing once open profit >= this many R (initial risk). Safe range: 0.5-2.0.
-    trail_atr_multiple: 2.0      # Trail distance in ATRs. Safe range: 1.5-3.0.
-  max_holding_days: 60           # Time-exit alert after this many days. Safe range: 20-120.
-  allowed_regimes:
-    - bull
-    - euphoria
+    enabled: true                # Ratcheting stop management on later runs (never loosens).
+    breakeven_after_r: 1.0       # Move the stop to entry once the max favourable excursion reaches this many R. Safe range: 0.75-1.5.
+    trail_after_r: 1.5           # Start trailing once MFE reaches this many R. Safe range: 1.0-2.5.
+    trail_atr_multiple: 2.0      # Trail distance below the highest high since entry, in ATRs. Safe range: 1.5-3.0.
+  earnings_guard:
+    mode: reject                 # Swing setups: reject | flag. A swing thesis does not survive an unmodelled binary event.
+    position_mode: flag          # Position trades (1-6 months) always span earnings; reject here would ban them entirely.
+  hedge_symbols: []              # Instruments the defensive strategy may recommend in a falling market (e.g. an inverse index ETF).
+  strategy_params:               # Per-strategy overrides (defaults in adesk/signals/strategies.py).
+    trend:
+      breakout_lookback: 20      # Breakout above the prior N-day high.
+      stop_atr: 1.75
+      position_stop_atr: 2.0     # Wider stop for position-trade (1-6 month) setups.
+    mean_reversion:
+      z_entry: -1.5              # Enter when the 20d z-score is at or below this (inside a 200d uptrend).
+      stop_atr: 1.5
+      entry_offset_atr: 0.25     # Limit entry this many ATRs under the close. Deeper = better R:R, fewer fills.
+    momentum:
+      confirm_lookback: 10       # Confirmation: close above the prior N-day high...
+      volume_mult: 1.2           # ...on at least this multiple of average volume.
+      stop_atr: 1.75
+      target_r: 3.0
+    defensive:
+      stop_atr: 1.5
 
 # -----------------------------------------------------------------------------
 # risk -- hard limits. The risk engine has final authority.

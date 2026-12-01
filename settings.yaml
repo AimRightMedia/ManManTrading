@@ -355,6 +355,27 @@ equity:
       stop_atr: 1.5
 
 # -----------------------------------------------------------------------------
+# ranker -- merge equity + option recommendations into one DIVERSIFIED slate
+# (adesk/rank). Ranks only; the risk layer sizes and vetoes.
+# -----------------------------------------------------------------------------
+ranker:
+  rank_by: ev_per_risk           # ev_per_risk (default) | normalized_score. normalized_score = conviction x R:R x P(win) as specified,
+                                 # but it is not an EV (ignores the loss side) and favours convex debit structures ~5x. See adesk/rank/normalize.py.
+  edge_model: relative           # relative: P(win) x (1 + k x conviction) | absolute: P(win) + k x conviction (favours convexity).
+  edge_per_conviction: 0.10      # k: assumed probability edge per unit of conviction over fair odds. A MODELLING ASSUMPTION. Safe range: 0.02-0.20.
+  slate_size: 5                  # New entries per slate (defaults to risk.max_recommendations_per_day). Split across sleeves by allocation.
+  allow_equity_and_option_same_name: false  # true = keep both when combined intended risk fits risk.per_name_cap_pct; false = keep the better one.
+  max_per_underlying: 2          # Max recommendations on one underlying after conflict resolution. Safe range: 1-3.
+  near_duplicate_correlation: 0.90  # Two underlyings correlated above this are treated as the same bet (keep the better). Safe range: 0.85-0.97.
+  max_per_cluster: 2             # Max names per correlation cluster (clusters cut at risk.correlation_threshold). Safe range: 1-3.
+  max_per_sector: 2              # Max names per sector on the slate. Safe range: 1-3.
+  penalties:                     # Multiplicative score penalty per name ALREADY selected in the same cluster / sector,
+    cluster: 0.25                # and for pushing an already one-sided slate further in the same direction.
+    sector: 0.15
+    direction: 0.10
+  directional_flag: 0.80         # Flag the slate as one directional bet when |net| / gross beta-weighted delta >= this (3+ names).
+
+# -----------------------------------------------------------------------------
 # risk -- hard limits. The risk engine has final authority.
 # -----------------------------------------------------------------------------
 risk:

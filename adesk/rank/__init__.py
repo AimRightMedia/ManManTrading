@@ -1,1 +1,1 @@
-"""Cross-sleeve scoring and ranking of risk-approved candidates."""
+"""Slate assembly: normalize, deduplicate, diversify, rank. Outputs a list, never orders."""

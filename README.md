@@ -104,7 +104,8 @@ credit spreads / iron condors), `asymmetric` 35% (debit spreads, reward:risk ≥
 │   ├── analyst/             news.py (point-in-time) · context.py · analyst.py (LLM, cache, validation)
 │   │                        contract.py (veto/downgrade-only enforcement) · attribution.py · client.py
 │   ├── risk/                sizing, limits, circuit breakers
-│   ├── rank/                cross-sleeve ranking
+│   ├── rank/                normalize.py (common score) · conflicts.py · diversify.py (clusters, caps, slots)
+│   │                        slate.py (build_slate, management first, audit + exact reconstruction)
 │   ├── backtest/            walk-forward on real historical bid/ask
 │   ├── track/               position sync + exit alerts
 │   ├── report/              pre-market brief + alert delivery
@@ -291,6 +292,25 @@ can reach the analyst.
 - **Kill switch:** `analyst.enabled: false` makes the layer an exact pass-through.
 - **Attribution:** quant and post-analyst conviction are stored side by side, and
   `AttributionStore.analyst_report()` warns if vetoed ideas outperform taken ones.
+
+## The slate (ranking and diversification)
+
+`SlateBuilder.build_slate(as_of, equity_recs, option_recs, decisions, open_positions)` merges both
+engines' output into one ranked list for you to act on. Management actions on open positions
+come first.
+
+- **Normalisation:** documented in `adesk/rank/normalize.py`. The specified score
+  (conviction × R:R × P(win)) is shown, but ranking uses expected value per unit of risk by
+  default, because the specified score favours convex debit structures.
+- **Conflicts:** contradictions on the same name drop both sides and are logged loudly. Also
+  resolved: same-name equity/option pairs, overlapping option structures, a per-underlying
+  cap, and correlated near-duplicates.
+- **Diversification:** correlation clusters, sector and cluster caps, a concentration penalty,
+  and sleeve slot allocation (45/35/20 by count). The slate's beta-weighted delta is reported,
+  with a warning when the whole slate is one directional bet.
+- **Audit:** every slate is persisted in full, including everything dropped and why;
+  `Slate.from_dict` reconstructs it exactly.
+- **No sizing, no orders:** the risk layer sizes; nothing places orders.
 
 ## Audit trail and state
 

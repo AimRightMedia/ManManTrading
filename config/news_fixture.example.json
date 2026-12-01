@@ -1,0 +1,6 @@
+[
+  {"symbol": "AAPL", "kind": "news", "published_at": "2026-11-25T10:15:00-05:00", "headline": "Example headline", "summary": "One or two sentences.", "source": "Wire"},
+  {"symbol": "AAPL", "kind": "estimate_revision", "published_at": "2026-11-20T07:00:00-05:00", "headline": "Consensus EPS raised", "summary": "FY EPS +3% over 30 days.", "source": "Estimates", "data": {"eps_revision_pct": 3.0}},
+  {"symbol": "AAPL", "kind": "catalyst", "published_at": "2026-10-30T16:30:00-04:00", "headline": "Earnings date set", "summary": "Company confirmed its next report date.", "source": "IR", "event_date": "2027-01-29"},
+  {"symbol": "MACRO", "kind": "macro", "published_at": "2026-11-26T08:30:00-05:00", "headline": "CPI in line", "summary": "Inflation matched expectations.", "source": "Macro desk"}
+]

@@ -383,23 +383,32 @@ risk:
 # analyst -- LLM reviewer with VETO-ONLY authority
 # -----------------------------------------------------------------------------
 analyst:
-  enabled: true                  # true = every candidate is reviewed and may be vetoed. Requires ANTHROPIC_API_KEY.
-  model: claude-opus-5-5         # Anthropic model id.
+  enabled: true                  # Kill switch. false = exact pass-through (multiplier 1.0, no vetoes): the system is fully deterministic.
+                                 # true requires ANTHROPIC_API_KEY. Authority is veto/downgrade ONLY, enforced in code (adesk/analyst/contract.py).
+  model: claude-opus-5-5         # PINNED model id (exact string). Changing it changes the cache key, so old answers are not reused.
   effort: medium                 # low | medium | high. Reasoning depth (and cost) per review.
+  temperature: null              # Current Claude models (incl. claude-opus-5-5) REJECT sampling parameters (HTTP 400), so none is sent.
+                                 # Reproducibility comes from the pinned model + the response cache keyed by input hash. Set a number
+                                 # only for an older model that accepts it.
   max_output_tokens: 2000        # Cap per response. Safe range: 500-4000.
+  max_retries: 2                 # Re-asks after a response fails schema/semantic validation. Safe range: 0-3.
   request_timeout_seconds: 60    # Safe range: 30-300.
-  veto_min_confidence: 0.70      # A veto only counts if the analyst's stated confidence >= this. Safe range: 0.5-0.9.
-  veto_categories:               # Reasons the analyst is asked to look for. It may only pass or veto.
-    - event_risk                 # earnings, FDA, M&A, macro prints inside the trade horizon
-    - data_anomaly               # stale/odd quotes, corporate actions, bad greeks
-    - thesis_conflict            # structure contradicts regime or obvious fundamentals
-    - liquidity                  # spreads/OI that look worse than the screen suggests
-  max_calls_per_run: 20          # Hard cap on API calls per run. Safe range: 5-50.
-  max_cost_usd_per_run: 2.00     # Hard cost ceiling per run (estimated from token usage). Safe range: 0.50-10.
-  input_cost_per_mtok_usd: 4.00  # Price used for the cost estimate. Update if you change model.
+  top_n: 10                      # Only the top N candidates by quant conviction are reviewed (never the whole universe). Safe range: 3-25.
+  unreviewed: drop               # Candidates beyond top_n: drop | pass (pass = quant-only, unvetted).
+  veto_min_confidence: 0.70      # A veto only counts if the analyst's stated confidence >= this; otherwise it becomes a downgrade. Safe range: 0.5-0.9.
+  max_calls_per_run: 20          # Hard cap on API calls per run (retries count). Safe range: 5-50.
+  max_cost_usd_per_run: 2.00     # Hard cost ceiling per run (checked before each call against a worst-case estimate). Safe range: 0.50-10.
+  input_cost_per_mtok_usd: 4.00  # Prices for the cost estimate (claude-opus-5-5). Update if you change model.
   output_cost_per_mtok_usd: 20.00
-  on_budget_exhausted: veto_remaining  # veto_remaining (conservative) | pass_remaining. What happens to unreviewed candidates.
-  on_error: veto                 # veto (conservative) | pass. What a failed/unparseable review counts as.
+  on_budget_exhausted: veto_remaining  # veto_remaining (conservative) | pass_remaining. Fate of reviewable candidates once the budget is spent.
+  on_error: veto                 # veto (conservative) | pass. What a failed, refused or never-valid review counts as.
+  on_contract_violation: quant_only  # quant_only = ignore the analysis, keep the quant conviction | veto = drop. Violations are always logged.
+  max_context_tokens: 6000       # Context cap per candidate (estimated); oldest news items are dropped first and the drop is recorded.
+  news_lookback_days: 14         # Qualitative material window before the cutoff. Safe range: 3-30.
+  max_news_items: 15             # Items per candidate before the token cap applies. Safe range: 5-40.
+  news_cutoff_time: "16:00"      # Point-in-time cutoff (ET) on the as-of date: nothing published later is ever retrieved.
+  news_source: fixture           # fixture (deterministic file; required for backtests) | polygon (live news, published_utc <= cutoff)
+  news_fixture: config/news_fixture.json
 
 # -----------------------------------------------------------------------------
 # delivery -- how recommendations reach you
@@ -462,7 +471,9 @@ paths:
   history_db: state/history.duckdb              # DuckDB recommendation history.
   audit_log: state/audit/recommendations.jsonl  # Append-only, every recommendation ever produced. Never edit or delete.
   analyst_audit_log: state/audit/analyst.jsonl  # Append-only, every analyst prompt/response.
-  screen_audit_log: state/audit/screener.jsonl  # Append-only, every screener run incl. names screened out and why.
+  screen_audit_log: state/audit/screener.jsonl
+  analyst_cache: cache/analyst_cache.duckdb     # LLM response cache (input-hash keyed). Deleting it forces fresh (paid) calls.
+  analyst_attribution_db: state/analyst_attribution.duckdb  # quant vs post-analyst conviction + outcomes, for the analyst report.  # Append-only, every screener run incl. names screened out and why.
   model_dir: state/models                       # Persisted regime models.
 
 # -----------------------------------------------------------------------------

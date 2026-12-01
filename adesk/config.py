@@ -125,6 +125,8 @@ REQUIRED_SETTINGS: tuple[str, ...] = (
     "analyst.model",
     "analyst.max_calls_per_run",
     "analyst.max_cost_usd_per_run",
+    "analyst.top_n",
+    "analyst.on_contract_violation",
     "delivery.premarket_brief_time",
     "delivery.dashboard_refresh_seconds",
     "schedule.timezone",
@@ -136,6 +138,8 @@ REQUIRED_SETTINGS: tuple[str, ...] = (
     "paths.analyst_audit_log",
     "paths.model_dir",
     "paths.screen_audit_log",
+    "paths.analyst_cache",
+    "paths.analyst_attribution_db",
     "data.cache.db_path",
     "logging.level",
 )

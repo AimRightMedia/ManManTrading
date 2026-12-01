@@ -101,7 +101,8 @@ credit spreads / iron condors), `asymmetric` 35% (debit spreads, reward:risk ≥
 │   │                        levels.py (R:R gate, trailing stops) · equity.py (recommend_equity) · indicators.py
 │   ├── structures/          rules.py (14-DTE floor constant, hard rules, exit plans) · library.py (structures)
 │   │                        engine.py (propose_structure, evaluate_open_structure)
-│   ├── analyst/             LLM reviewer, veto-only, own audit log
+│   ├── analyst/             news.py (point-in-time) · context.py · analyst.py (LLM, cache, validation)
+│   │                        contract.py (veto/downgrade-only enforcement) · attribution.py · client.py
 │   ├── risk/                sizing, limits, circuit breakers
 │   ├── rank/                cross-sleeve ranking
 │   ├── backtest/            walk-forward on real historical bid/ask
@@ -270,6 +271,26 @@ net Greeks, POP, conviction, sleeve and a full exit plan.
   close at the DTE floor, close at the time exit, roll, close on thesis invalidation, or review.
   The 21-DTE exit is mandatory for short premium; a Sleeve 1 position reaching 14 DTE raises a
   critical "rule missed" alert.
+
+## LLM analyst (veto-only)
+
+`review_candidates()` sends the top N quant-approved candidates to a pinned Claude model.
+Material comes from a point-in-time `NewsProvider`; nothing published after the as-of cutoff
+can reach the analyst.
+
+- **What the analyst can do:** veto a candidate, downgrade its conviction (multiplier in
+  [0, 1]), and write a thesis and a list of risks. Nothing else.
+- **Enforced in code, not by the prompt:** `apply_analysis` rejects and logs any multiplier
+  above 1, any unknown symbol, and any field that would touch strikes, levels, size or
+  conviction. It asserts the final conviction never exceeds the quant conviction.
+- **Reproducibility:** current models reject temperature, so it comes from the pinned model
+  plus a response cache keyed by the input hash. Backtests replay with zero API calls.
+- **Cost control:** a call budget and cost ceiling per run.
+- **Audit:** every call (full context, raw and parsed output, tokens, cost, latency) goes to
+  `state/audit/analyst.jsonl`.
+- **Kill switch:** `analyst.enabled: false` makes the layer an exact pass-through.
+- **Attribution:** quant and post-analyst conviction are stored side by side, and
+  `AttributionStore.analyst_report()` warns if vetoed ideas outperform taken ones.
 
 ## Audit trail and state
 

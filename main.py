@@ -4,6 +4,8 @@
     python main.py validate          # load settings.yaml + .env and validate
     python main.py backfill --start 2023-01-03 --end 2025-12-31 --dry-run   # estimate Polygon calls
     python main.py run               # one full recommendation cycle (stub)
+    python main.py risk-status       # circuit-breaker state (persisted)
+    python main.py risk-reset        # manual reset after the 18% full stop (asks for confirmation)
     python main.py backtest --start 2022-01-03 --end 2024-12-31   (stub)
     streamlit run adesk/monitor/dashboard.py                       (stub)
 
@@ -102,6 +104,56 @@ def _cmd_run(args: argparse.Namespace) -> int:
     return 0
 
 
+def _risk_engine(config):
+    from adesk.audit import AuditLog
+    from adesk.risk.engine import RiskEngine
+    from adesk.state import StateStore
+
+    store = StateStore(config.path("paths.state_snapshot"), config.path("paths.history_db"))
+    return RiskEngine.from_config(config, store, AuditLog(config.path("paths.audit_log")))
+
+
+def _cmd_risk_status(args: argparse.Namespace) -> int:
+    from adesk.risk.equity_source import account_equity
+
+    config = load_config(args.settings, args.env_file)
+    setup_from_config(config)
+    eng = _risk_engine(config)
+    st = eng.store.load()
+    print(f"full stop active : {st.drawdown_halt_active}  {st.full_stop_reason or ''}")
+    print(f"equity peak      : {st.equity_peak}")
+    print(f"last equity      : {st.last_equity}")
+    if args.equity is not None or config.get("account.equity_source") == "manual":
+        s = eng.breakers.update(account_equity(config, override=args.equity), date.today())
+        print(f"breaker level    : {s.level}  (day dd {s.daily_drawdown_pct:.2f}%, peak dd {s.peak_drawdown_pct:.2f}%)")
+    for e in st.breaker_events[-5:]:
+        print(f"event            : {e}")
+    return 0
+
+
+def _cmd_risk_reset(args: argparse.Namespace) -> int:
+    from adesk.risk.breakers import RESET_PHRASE
+    from adesk.risk.equity_source import account_equity
+
+    config = load_config(args.settings, args.env_file)
+    setup_from_config(config)
+    eng = _risk_engine(config)
+    st = eng.store.load()
+    if not st.drawdown_halt_active:
+        print("No full stop is active; nothing to reset.")
+        return 0
+    print(f"FULL STOP since {st.full_stop_at}: {st.full_stop_reason}")
+    print(f"To resume, type exactly:\n  {RESET_PHRASE}")
+    typed = input("> ").strip()
+    try:
+        eng.breakers.manual_reset(typed, account_equity(config, override=args.equity), who=args.who)
+    except PermissionError as exc:
+        print(str(exc))
+        return 1
+    print("Full stop cleared; equity peak re-based to current equity. Logged.")
+    return 0
+
+
 def _cmd_backtest(args: argparse.Namespace) -> int:
     from adesk.backtest.engine import run_backtest
 
@@ -120,6 +172,14 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("login", help="one-time TradeStation browser login (read-only scopes)").set_defaults(func=_cmd_login)
     sub.add_parser("validate", help="load and validate configuration").set_defaults(func=_cmd_validate)
     sub.add_parser("run", help="run one recommendation cycle").set_defaults(func=_cmd_run)
+
+    rs = sub.add_parser("risk-status", help="show persisted circuit-breaker state")
+    rs.add_argument("--equity", type=float, default=None, help="override account equity (USD)")
+    rs.set_defaults(func=_cmd_risk_status)
+    rr = sub.add_parser("risk-reset", help="manual reset of the 18%% full stop (confirmation required)")
+    rr.add_argument("--equity", type=float, default=None, help="override account equity (USD)")
+    rr.add_argument("--who", default="operator", help="name recorded in the breaker event log")
+    rr.set_defaults(func=_cmd_risk_reset)
 
     bf = sub.add_parser("backfill", help="warm the Polygon historical cache (resumable)")
     bf.add_argument("--start", required=True, help="YYYY-MM-DD")

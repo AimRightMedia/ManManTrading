@@ -63,7 +63,12 @@ class SystemState:
     equity_peak: float | None = None
     daily_pnl: dict[str, float] = field(default_factory=dict)  # ISO date -> P&L in USD
     recommendations_today: dict[str, int] = field(default_factory=dict)  # ISO date -> count
-    drawdown_halt_active: bool = False
+    drawdown_halt_active: bool = False                  # the 18%-from-peak full stop (manual reset required)
+    full_stop_at: str | None = None
+    full_stop_reason: str | None = None
+    day_start_equity: dict[str, float] = field(default_factory=dict)  # ISO date -> equity at the first observation of the day
+    last_equity: float | None = None
+    breaker_events: list[dict[str, Any]] = field(default_factory=list)
     last_run_at: str | None = None
 
     @classmethod

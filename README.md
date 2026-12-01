@@ -312,6 +312,39 @@ come first.
   `Slate.from_dict` reconstructs it exactly.
 - **No sizing, no orders:** the risk layer sizes; nothing places orders.
 
+## Risk layer (sizing, limits, circuit breakers)
+
+Every slate entry passes through `RiskEngine.approve(recommendation, portfolio_state, account_equity, as_of)`.
+Nothing reaches you any other way. It returns **approved**, **modified** (trimmed or halved) or **rejected**,
+with a size and a reason. The risk layer is always allowed to say no.
+
+- **Sizing is a % of equity, never fixed dollars.** For equities: shares = ⌊equity × 2% × conviction ÷ stop distance⌋.
+  For options: contracts = ⌊equity × 1.5% × conviction ÷ max loss⌋, capped at 10 per trade.
+  Equity comes from read-only TradeStation balances (`account.equity_source: broker`) or `manual_equity`.
+- **Fixed check order** (`adesk/risk/engine.py`): validate → circuit breakers → daily rate limit → sizing →
+  per-name → option premium at risk → sleeve budget → delta / vega / gamma → cluster / sector → gross leverage.
+  Each limit trims to the largest size that fits; a trim to zero is a rejection naming the limit and amounts.
+  Greeks are recomputed after every approval, including pending ones.
+- **Sleeve risk budgets** are enforced after sizing: total risk budget 20% of equity, split income 45 /
+  asymmetric 35 / equity 20.
+- **Kelly overlay** (off by default): a quarter-Kelly estimate from trades closed on or before the sizing date.
+  It is inactive below 30 closed trades. It can only reduce size, and a negative measured edge sizes the sleeve to zero.
+- **Circuit breakers** (persisted in `state/state.json` and checked before every recommendation):
+  - 3% daily drawdown: sizes are halved.
+  - 5% daily drawdown: no new entries today.
+  - 18% from peak: **full stop** until a manual reset.
+  Management actions always flow; while entries are blocked, a roll becomes a close.
+  - `python main.py risk-status` shows the breaker state.
+  - `python main.py risk-reset` clears a full stop. It requires typing an exact confirmation phrase, re-bases the peak, and logs the reset.
+- **Hard ceilings live in code** (`adesk/risk/limits.py`), not only in YAML. `settings.yaml` may only make them stricter,
+  and a looser value fails `python main.py validate`. Ceilings: risk/trade 4%, option max loss 3%,
+  premium at risk 40%, per name 25%, cluster 40%, sector 35%, leverage 1.0× cash / 1.5× margin,
+  breakers 3 / 5 / 18%.
+- **DTE floor pass:** open structures within 3 days of the 14-day manage floor are flagged, and those at it are flagged to close.
+- Each run writes a `RiskReport` that shows utilization against every limit, breaker status and every rejection.
+  Every decision is audited.
+  Checkpoints: `python scripts/risk_checkpoints.py`.
+
 ## Audit trail and state
 
 - `state/audit/recommendations.jsonl` — one JSON line per recommendation ever produced,

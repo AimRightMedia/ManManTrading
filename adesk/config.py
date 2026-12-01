@@ -121,9 +121,12 @@ REQUIRED_SETTINGS: tuple[str, ...] = (
     "risk.correlated_cluster_cap_pct",
     "risk.gross_leverage_cap",
     "risk.max_recommendations_per_day",
-    "risk.circuit_breakers.daily_loss_pct",
-    "risk.circuit_breakers.weekly_loss_pct",
-    "risk.circuit_breakers.max_drawdown_pct",
+    "risk.circuit_breakers.daily_halve_drawdown_pct",
+    "risk.circuit_breakers.daily_halt_drawdown_pct",
+    "risk.circuit_breakers.peak_full_stop_drawdown_pct",
+    "risk.account_type",
+    "risk.total_risk_budget_pct",
+    "risk.max_contracts_per_trade",
     "analyst.enabled",
     "analyst.model",
     "analyst.max_calls_per_run",
@@ -334,6 +337,16 @@ def validate(settings: Mapping[str, Any], env: Mapping[str, str]) -> list[str]:
         miss = sorted(label_set - set(osm))
         if miss:
             problems.append(f"options.regime_structures has no entry for regime(s) {miss} (use [] for flat)")
+
+    # 5e. risk limits vs hard ceilings in code (config may only tighten)
+    try:
+        from adesk.risk.limits import RiskConfigError, RiskLimits
+
+        RiskLimits.from_settings(dict(settings.get("risk", {})), dict(settings.get("sleeves", {})))
+    except RiskConfigError as exc:
+        problems.append(f"risk: {exc}")
+    except (TypeError, ValueError) as exc:
+        problems.append(f"risk settings invalid: {exc}")
 
     # 6. ordered ranges
     for lo, hi in (

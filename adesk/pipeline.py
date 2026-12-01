@@ -10,7 +10,7 @@ Future responsibility -- one run, in order:
     6. signals per sleeve         (signals, greeks)
     7. structure construction     (structures)
     8. analyst review, veto-only  (analyst)
-    9. risk sizing + limits       (risk)
+    9. risk sizing + limits       (risk: RiskEngine.approve_slate -- every entry, fixed check order)
    10. ranking + daily cap        (rank)
    11. audit, state, history     (audit, state)
    12. brief + alerts            (report); exit alerts (track)

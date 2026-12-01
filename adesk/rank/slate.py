@@ -250,7 +250,7 @@ class SlateBuilder:
                 normalized_score=clean(r.normalized_score), ev_per_risk=clean(r.ev_per_risk), reward_to_risk=clean(r.reward_to_risk), p_win=clean(r.p_win),
                 p_win_adjusted=clean(r.p_win_adjusted), conviction=clean(r.conviction), quant_conviction=clean(r.quant_conviction), analyst_status=r.analyst_status,
                 analyst_multiplier=clean(r.multiplier), cluster=int(t["cluster"]), sector=t["sector"], beta=clean(t["beta"]),
-                beta_weighted_delta=clean(t["beta_weighted_delta"]), trade=clean(r.trade), thesis=r.thesis, key_risks=list(r.key_risks), flags=list(r.flags),
+                beta_weighted_delta=clean(t["beta_weighted_delta"]), trade=clean({**r.trade, "spot": r.spot} if r.kind == "option" else r.trade), thesis=r.thesis, key_risks=list(r.key_risks), flags=list(r.flags),
             ))
         stage_counts = Counter(d["stage"] for d in dropped)
         reason_counts = Counter(f"{d['stage']}:{d['reason'].split(':')[0]}" for d in dropped)

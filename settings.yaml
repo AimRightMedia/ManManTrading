@@ -21,7 +21,7 @@ account:
   environment: sim               # sim | live. Selects the TradeStation API host. Overridden by TS_ENVIRONMENT. Read-only either way.
   account_id_env: TS_ACCOUNT_ID  # Name of the env var holding the account id (the id itself never lives here).
   equity_source: manual          # broker = read net liq from TradeStation balances; manual = use manual_equity (testing/paper).
-  manual_equity: 25000           # Equity in USD used when equity_source is manual. Safe range: any positive number you would really trade.
+  manual_equity: 25000           # Equity in USD used when equity_source is manual (testing / backtests). Sizing is % of equity either way.
 
 # -----------------------------------------------------------------------------
 # auth -- TradeStation OAuth2. NOTE: the SCOPE LIST IS NOT CONFIGURABLE.
@@ -378,27 +378,34 @@ ranker:
 # -----------------------------------------------------------------------------
 # risk -- hard limits. The risk engine has final authority.
 # -----------------------------------------------------------------------------
-risk:
-  per_trade_equity_risk_pct: 0.5           # Max loss of any single equity idea (to stop) as % of equity. Safe range: 0.25-1.0.
-  max_loss_per_option_structure_pct: 1.0   # Max defined loss of any single option structure, % of equity. Safe range: 0.5-2.0.
-  per_name_cap_pct: 2.0                    # Max total risk across all ideas in one underlying, % of equity. Safe range: 1-5.
-  total_premium_at_risk_pct: 10.0          # Max sum of max-loss across all open option structures, % of equity. Safe range: 5-20.
-  max_portfolio_delta_pct: 30.0            # |Net beta-weighted dollar delta| as % of equity. Safe range: 10-50.
-  max_portfolio_vega_pct: 0.5              # |Net dollar vega| per 1 vol point as % of equity. Safe range: 0.25-1.0.
-  max_portfolio_gamma_pct: 0.5             # |Net dollar gamma| for a 1% underlying move as % of equity. Safe range: 0.25-1.0.
-  sector_cap_pct: 25.0                     # Max share of total risk in one sector, %. Safe range: 15-35.
-  correlated_cluster_cap_pct: 35.0         # Max share of total risk in one correlated cluster, %. Safe range: 20-50.
+risk:                                      # Hard CEILINGS live in adesk/risk/limits.py; values here may only be stricter (looser = load error).
+  account_type: cash                       # cash | margin. Sets the leverage ceiling: cash 1.0x, margin 1.5x (hard).
+  per_trade_equity_risk_pct: 2.0           # $ lost at the stop per equity trade, % of equity, x conviction. Ceiling 4.0. Safe range: 0.5-2.0.
+                                           # NOTE: with ~3-4% stops this implies ~50% notional, so per_name_cap_pct usually binds first.
+  max_loss_per_option_structure_pct: 1.5   # Max loss of one option trade (all contracts), % of equity, x conviction. Ceiling 3.0. Safe range: 0.5-1.5.
+  max_contracts_per_trade: 10              # Hard cap on contracts per option trade. Ceiling 50.
+  total_premium_at_risk_pct: 25.0          # Sum of max loss across ALL option structures, % of equity. Ceiling 40. Safe range: 10-25.
+  per_name_cap_pct: 15.0                   # Capital in one underlying (equity market value + option max loss), % of equity. Ceiling 25.
+  sector_cap_pct: 25.0                     # Same capital measure per sector. Ceiling 35.
+  correlated_cluster_cap_pct: 30.0         # Same capital measure per correlation cluster. Ceiling 40.
   correlation_threshold: 0.70              # Pairwise return correlation that puts names in the same cluster. Safe range: 0.6-0.85.
   correlation_lookback_days: 60            # Window for that correlation. Safe range: 40-120.
-  gross_leverage_cap: 1.0                  # Gross notional exposure / equity. 1.0 = no leverage. Safe range: 0.5-1.5.
-  max_recommendations_per_day: 5           # Daily cap on NEW recommendations across all sleeves. Safe range: 1-10.
+  max_portfolio_delta_pct: 100.0           # |Net beta-weighted $ delta|, % of equity. Ceiling 150. Safe range: 50-100.
+  max_portfolio_vega_pct: 0.5              # |Net $ vega| per 1 vol point, % of equity. Ceiling 2.0. Safe range: 0.25-1.0.
+  max_portfolio_gamma_pct: 10.0            # |Change in net $ delta for a 1% move|, % of equity. Ceiling 25. Safe range: 5-15.
+  gross_leverage_cap: 1.0                  # (equity market value + option max loss) / equity. Must be <= the account-type ceiling.
+  total_risk_budget_pct: 20.0              # $ at risk across the book (to stops / max loss), % of equity; split by sleeve allocation. Ceiling 30.
+  max_recommendations_per_day: 5           # NEW recommendations per day (rate limit, across runs). Ceiling 20.
   max_open_positions: 15                   # Stop recommending new ideas once this many are tracked. Safe range: 5-30.
-  circuit_breakers:
-    daily_loss_pct: 2.0          # Day P&L <= -this % of equity: no new recommendations for the rest of the day. Safe range: 1-3.
-    weekly_loss_pct: 4.0         # Rolling 5-day P&L <= -this %: new ideas sized at weekly_size_multiplier. Safe range: 3-6.
-    weekly_size_multiplier: 0.5  # Size multiplier while the weekly breaker is tripped. Safe range: 0-0.75.
-    max_drawdown_pct: 10.0       # Drawdown from equity peak >= this %: halt all new ideas until manual reset. Safe range: 6-15.
-    require_manual_reset: true   # Drawdown halt stays on until you clear it in state. Keep true.
+  dte_warning_buffer_days: 3               # Flag open structures this many days BEFORE the 14-day management floor.
+  kelly:                                   # Optional fractional-Kelly overlay. Can only REDUCE size below the % caps, never raise it.
+    enabled: false
+    fraction: 0.25                         # quarter-Kelly. Ceiling 0.5.
+    min_closed_trades: 30                  # Per sleeve, closed on or before the sizing date. Below this: flat % sizing.
+  circuit_breakers:                        # Code thresholds: 3 / 5 / 18. Config may only LOWER them (stricter).
+    daily_halve_drawdown_pct: 3.0          # Day drawdown >= this: all new sizes halved.
+    daily_halt_drawdown_pct: 5.0           # Day drawdown >= this: no new entries today (management still flows).
+    peak_full_stop_drawdown_pct: 18.0      # Drawdown from the equity peak >= this: FULL STOP until `python main.py risk-reset`.
 
 # -----------------------------------------------------------------------------
 # analyst -- LLM reviewer with VETO-ONLY authority

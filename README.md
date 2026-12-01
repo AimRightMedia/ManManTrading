@@ -99,7 +99,8 @@ credit spreads / iron condors), `asymmetric` 35% (debit spreads, reward:risk ≥
 │   │                        sources.py (membership, earnings) · iv_history.py
 │   ├── signals/             equity sleeve: strategies.py (trend, mean reversion, momentum, defensive)
 │   │                        levels.py (R:R gate, trailing stops) · equity.py (recommend_equity) · indicators.py
-│   ├── structures/          defined-risk structure construction
+│   ├── structures/          rules.py (14-DTE floor constant, hard rules, exit plans) · library.py (structures)
+│   │                        engine.py (propose_structure, evaluate_open_structure)
 │   ├── analyst/             LLM reviewer, veto-only, own audit log
 │   ├── risk/                sizing, limits, circuit breakers
 │   ├── rank/                cross-sleeve ranking
@@ -249,6 +250,26 @@ context. Otherwise it returns `None`, and the rejection with its reason goes to 
 - **Trailing stops:** `manage_position()` moves the stop to breakeven at 1R, then trails 2 ATR
   under the high from 1.5R. The stop never loosens.
 - **No sizing, no orders:** this layer emits recommendations only.
+
+## Option structures (Sleeves 1 and 2)
+
+`OptionsEngine.propose_structure(underlying, bars, chain, regime, regime_probs, iv_rank)` maps the
+regime to structures (`options.regime_structures`) and selects real strikes and expirations by
+delta and DTE, from tradeable legs only. It returns `OptionRecommendation`s with legs, economics,
+net Greeks, POP, conviction, sleeve and a full exit plan.
+
+- **Always defined risk:** max loss is finite and known at entry. Cash-secured puts are off
+  unless enabled and allow-listed.
+- **Hardcoded 14-day opening floor:** `OPEN_DTE_FLOOR` in `adesk/structures/rules.py` applies to
+  every leg. It is not a setting, and a test fails if anything tries to override it.
+- **IV-rank gate:** credit structures need IV rank ≥ 40, otherwise they are swapped for a debit
+  alternative (logged); debit structures are refused above 50.
+- **Hard rules, each with its own rejection code:** leg spread, leg open interest,
+  credit-to-width ≥ 25%, debit R:R ≥ 2.5, earnings.
+- **Management:** `evaluate_open_structure()` returns hold, close at profit, close at stop,
+  close at the DTE floor, close at the time exit, roll, close on thesis invalidation, or review.
+  The 21-DTE exit is mandatory for short premium; a Sleeve 1 position reaching 14 DTE raises a
+  critical "rule missed" alert.
 
 ## Audit trail and state
 

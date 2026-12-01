@@ -89,7 +89,8 @@ REQUIRED_SETTINGS: tuple[str, ...] = (
     "income.dte_max",
     "income.profit_target_pct_of_max_credit",
     "income.time_exit_dte",
-    "income.allowed_regimes",
+    "income.min_credit_pct_of_width",
+    "income.min_iv_rank",
     "asymmetric.long_leg_delta_min",
     "asymmetric.long_leg_delta_max",
     "asymmetric.short_leg_delta_min",
@@ -99,7 +100,7 @@ REQUIRED_SETTINGS: tuple[str, ...] = (
     "asymmetric.min_reward_to_risk",
     "asymmetric.time_exit_dte",
     "asymmetric.profit_target_pct_of_max_profit",
-    "asymmetric.allowed_regimes",
+    "options.regime_structures",
     "equity.atr_period",
     "equity.atr_stop_multiple",
     "equity.trailing_stop.enabled",
@@ -319,6 +320,13 @@ def validate(settings: Mapping[str, Any], env: Mapping[str, str]) -> list[str]:
         miss = sorted(label_set - set(es))
         if miss:
             problems.append(f"equity.regime_strategies has no strategy for regime(s) {miss}")
+
+    # 5d. options structure map must cover every regime label ([] = flat)
+    ok_os, osm = _lookup(settings, "options.regime_structures")
+    if ok_os and label_set is not None and isinstance(osm, Mapping):
+        miss = sorted(label_set - set(osm))
+        if miss:
+            problems.append(f"options.regime_structures has no entry for regime(s) {miss} (use [] for flat)")
 
     # 6. ordered ranges
     for lo, hi in (

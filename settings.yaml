@@ -249,46 +249,63 @@ sleeves:
 # income -- defined-risk premium selling
 # -----------------------------------------------------------------------------
 income:
-  structures:                    # Allowed structures. Defined-risk only; naked shorts are impossible by design.
-    - put_credit_spread
-    - call_credit_spread
-    - iron_condor
   short_delta_min: 0.15          # Lower bound on |delta| of the short strike. Default 0.15. Safe range: 0.10-0.20.
   short_delta_max: 0.20          # Upper bound on |delta| of the short strike. Default 0.20. Safe range: 0.15-0.30.
   dte_min: 30                    # Min days to expiration at entry. Default 30. Safe range: 21-45.
   dte_max: 45                    # Max days to expiration at entry. Default 45. Safe range: 30-60.
-  wing_width_strikes: 1          # Spread width in listed strikes. Safe range: 1-5. Wider = more risk per spread.
+  wing_width_dollars: 5          # Target distance from short to long strike (USD). Safe range: 1-10. Wider = more risk per spread.
   max_wing_width_dollars: 10     # Hard cap on width in USD. Safe range: 1-20.
-  min_credit_pct_of_width: 25    # Min credit as % of width; below this the risk/reward is poor. Safe range: 20-40.
-  min_iv_rank: 30                # Only sell premium when IV rank >= this. Safe range: 20-60.
+  min_credit_pct_of_width: 25    # Min credit as % of width (credit verticals, condors). NOTE: a single vertical's credit/width is bounded
+                                 # by the short strike's probability ITM (~15-21% at 0.15-0.20 delta), so 25% mostly admits iron condors.
+                                 # Safe range: 15-40.
+  min_iv_rank: 40                # Sell premium only when IV rank >= this; below it credit structures are suppressed. Safe range: 30-60.
   profit_target_pct_of_max_credit: 50  # Alert to close at this % of max credit captured. Default 50. Safe range: 25-75.
   stop_loss_multiple_of_credit: 2.0    # Alert to close when loss reaches this multiple of credit. Safe range: 1.5-3.0.
-  time_exit_dte: 21              # Alert to close at this DTE regardless of P&L (gamma risk). Default 21. Safe range: 14-21.
-  allowed_regimes:               # Regimes in which this sleeve may produce ideas.
-    - range
-    - bull
+  time_exit_dte: 21              # MANDATORY close at this DTE regardless of P&L (short gamma). Default 21. Safe range: 14-21.
 
 # -----------------------------------------------------------------------------
 # asymmetric -- debit spreads with convex payoff
 # -----------------------------------------------------------------------------
 asymmetric:
-  structures:
-    - call_debit_spread
-    - put_debit_spread
   long_leg_delta_min: 0.40       # |delta| bounds of the long (bought) leg. Safe range: 0.30-0.60.
   long_leg_delta_max: 0.55
   short_leg_delta_min: 0.15      # |delta| bounds of the short (sold) leg. Safe range: 0.10-0.35.
   short_leg_delta_max: 0.30
   dte_min: 45                    # Min DTE at entry. Default 45. Safe range: 30-60.
   dte_max: 90                    # Max DTE at entry. Default 90. Safe range: 60-120.
-  min_reward_to_risk: 2.5        # Max profit / max loss must be >= this. Default 2.5. Safe range: 2.0-5.0.
+  min_reward_to_risk: 2.5        # Max profit / max loss must be >= this (debit verticals, diagonals). Default 2.5. Safe range: 2.0-5.0.
   max_iv_rank: 50                # Only buy premium when IV rank <= this (avoid overpaying). Safe range: 30-70.
   profit_target_pct_of_max_profit: 50  # Alert to close at this % of max profit. Safe range: 40-80.
   stop_loss_pct_of_debit: 50     # Alert to close when the spread has lost this % of its debit. Safe range: 30-70.
-  time_exit_dte: 21              # Alert to close this many days before expiration. Default 21. Safe range: 14-30.
-  allowed_regimes:               # Directional debit spreads: calls in bull, puts in bear.
-    - bear
-    - bull
+  time_exit_dte: 21              # Debit structures' own time exit (days before expiration), or on thesis invalidation. Safe range: 14-45.
+                                 # (Diagonals: the SHORT leg's 21-DTE short-premium exit governs.)
+
+# -----------------------------------------------------------------------------
+# options -- regime -> structure selection (adesk/structures). Every structure is
+# defined-risk. The 14-day opening DTE floor is a CODE CONSTANT, not a setting.
+# -----------------------------------------------------------------------------
+options:
+  confidence_threshold: 0.5      # Below this top-regime probability, conviction (sizing intent) is scaled down.
+  confidence_floor: 0.35         # Below this, no proposal at all. Safe range: 0.25-0.5.
+  min_conviction: 0.25           # Minimum regime support for a structure. Safe range: 0.1-0.5.
+  iv_rank_buy_preferred_max: 30  # Debit structures above this IV rank are flagged (buying premium that is not cheap).
+  earnings_mode: avoid           # avoid = no earnings inside the structure's life; after = may span earnings, flagged as intentional.
+  cash_secured_puts:
+    enabled: false               # Off by default. Even when on, only allow-listed names, sized on full assignment.
+    allow_list: []
+  regime_structures:             # Per regime: structures in priority order. Credit entries name a debit_alternative used when
+                                 # IV rank is below income.min_iv_rank. Deltas are |delta|; DTE targets must sit inside the sleeve windows.
+    range:
+      - {structure: iron_condor, sleeve: income, target_delta: 0.18, target_dte: 35, alternatives: [put_credit_spread], debit_alternative: diagonal}
+    bull:
+      - {structure: put_credit_spread, sleeve: income, target_delta: 0.18, target_dte: 35, debit_alternative: call_debit_spread}
+      - {structure: call_debit_spread, sleeve: asymmetric, long_delta: 0.40, short_delta: 0.15, target_dte: 60}
+    euphoria:                    # Do not sell puts into a melt-up: reduced-size call debit spread only.
+      - {structure: call_debit_spread, sleeve: asymmetric, long_delta: 0.40, short_delta: 0.15, target_dte: 60, size_multiplier: 0.5}
+    bear:
+      - {structure: call_credit_spread, sleeve: income, target_delta: 0.18, target_dte: 35, debit_alternative: put_debit_spread}
+    crash:                       # Long put spread, or [] for flat.
+      - {structure: defensive, sleeve: asymmetric, long_delta: 0.40, short_delta: 0.15, target_dte: 45}
 
 # -----------------------------------------------------------------------------
 # equity -- long stock with ATR-based stops

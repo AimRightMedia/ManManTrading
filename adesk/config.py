@@ -338,6 +338,17 @@ def validate(settings: Mapping[str, Any], env: Mapping[str, str]) -> list[str]:
         if miss:
             problems.append(f"options.regime_structures has no entry for regime(s) {miss} (use [] for flat)")
 
+    # 5f. optimizer search space within its dimension cap
+    if "optimize" in settings:
+        try:
+            from adesk.backtest.optimize import SearchSpace, SearchSpaceError
+
+            SearchSpace.from_settings(dict(settings["optimize"]))
+        except SearchSpaceError as exc:
+            problems.append(f"optimize: {exc}")
+        except (KeyError, TypeError, ValueError) as exc:
+            problems.append(f"optimize.search_space invalid: {exc}")
+
     # 5e. risk limits vs hard ceilings in code (config may only tighten)
     try:
         from adesk.risk.limits import RiskConfigError, RiskLimits

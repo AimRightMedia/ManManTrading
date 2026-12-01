@@ -374,6 +374,36 @@ Only the stitched **out-of-sample** curve is reported. In-sample numbers are kep
   - a SUSPECTED LEAK warning if OOS CAGR exceeds the 60% top of the design range.
 - Checkpoints (synthetic market, offline): `python scripts/backtest_checkpoints.py [--quick]`.
 
+## Optimization (tune as little as possible)
+
+`python main.py optimize --start 2019-01-02 --end 2025-12-31` searches the small space in `optimize.search_space` and reports how much of any improvement is real.
+It writes `settings.yaml` only with `--write`, keeping a backup and adding a provenance header.
+
+- **Objective:** CAGR / max(max drawdown, 5%). A configuration whose drawdown reaches the 18% full-stop ceiling, or that has fewer than `min_trades` trades, is **invalid**: it is excluded, not just ranked low.
+- **Search space:**
+  - At most `max_dimensions`; the code hard cap is 8, and the harness and `validate` refuse a larger space.
+  - Each dimension's default equals the live setting, so "defaults" means the never-optimized baseline.
+  - `budget` configurations are drawn once, so every fold scores the same set. That count is the trial count in the deflated Sharpe.
+  - Every evaluation is logged to `evaluations.jsonl`.
+- **Nested walk-forward:** candidates are scored on each in-sample window only, and the winner trades the next out-of-sample window frozen.
+  Two baselines run over the identical sessions:
+  - fixed defaults, never optimized;
+  - the leaky global optimum, chosen on the same data it is scored on.
+
+  **leaky − nested = the overfit premium.** When nested does not clearly beat the defaults (paired block bootstrap), the report recommends the defaults.
+- **Variants:** horizons (swing / position / blended) and structures (Sleeve 1: put credit only / condors only / regime-selected;
+  Sleeve 2: debit verticals / diagonals / regime-selected). Each goes through the same nested harness. The report shows trade counts, turnover,
+  per-regime returns, and whether each difference is distinguishable from noise.
+- **Robustness:**
+  - A sensitivity surface for every dimension (PNG), flagging narrow peaks and inert parameters.
+  - Stress windows: the 2020 crash, 2022, and a vol spike and low-vol grind found in the data.
+  - Monte Carlo trade-order resampling. **Plan around the 95th-percentile drawdown, not the observed one.**
+- Speed: screener factor tables and enriched chains depend only on point-in-time data, so they are computed once and shared across configurations.
+  Rebalancing follows a fixed calendar, and evaluations run in parallel.
+- Checkpoints (synthetic data, offline): `python scripts/optimize_checkpoints.py [--quick]`.
+  They write `reports/optimize_checkpoints/settings.optimized.yaml` and **never touch the live settings.yaml**.
+  Parameters optimized on synthetic data are refused for the live file.
+
 ## Audit trail and state
 
 - `state/audit/recommendations.jsonl` — one JSON line per recommendation ever produced,

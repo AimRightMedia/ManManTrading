@@ -88,3 +88,50 @@ def _iv_source(config: Any, provider: Any) -> Any:
     pricing = config.section("pricing")
     store = IVHistoryStore(config.root / "cache" / "iv_history.duckdb")
     return ChainIVSource(provider, store, rate_source_from_settings(pricing), dividend_yields_from_settings(pricing))
+
+
+def run_optimize(config: Any, start: date, end: date, initial_equity: float, write: bool = False, provider: Any | None = None,
+                 out_dir: Path | None = None, processes: int = 4, progress: Any = print) -> dict[str, Any]:
+    """Nested walk-forward optimization on the real (Polygon, point-in-time) data layer. Writes settings.yaml only with ``write``."""
+    from adesk.backtest.opt_study import objective_from_settings, run_study
+    from adesk.backtest.optimize import Context, make_context_folds, prewarm_factor_cache
+    from adesk.backtest.strategy import CachedScreener, rebalance_day
+    from adesk.data import calendar as mcal
+    from adesk.universe.screener import ScreenConfig, Screener
+    from adesk.universe.universe import UniverseBuilder
+
+    c = _components(config)
+    o = dict(config.section("optimize"))
+    if provider is None:
+        from adesk.data.polygon import PolygonHistorical
+        from adesk.data.provider import PolygonProvider
+
+        provider = PolygonProvider(PolygonHistorical.from_config(config))
+    md = MarketData(provider, start, end, history_days=int(c["regime"].train_lookback_days * 1.6) + 800)
+    factor_cache: dict = {}
+    chain_cache: dict = {}
+
+    def screener_for(guarded: GuardedProvider) -> Screener:
+        builder = UniverseBuilder.from_config(config, guarded)
+        builder.today = end
+        return Screener(builder, ScreenConfig.from_config(config), _iv_source(config, guarded))
+
+    def make(base_cfg: StrategyConfig, params: Any, regime: Any) -> Backtester:
+        guarded = GuardedProvider(md, Clock())
+        sc = screener_for(guarded)
+        strat = SystemStrategy(CachedScreener(sc, factor_cache), regime, base_cfg, params, c["analyst"], sc.builder.sectors, sc.iv_source)
+        strat.chain_cache = chain_cache
+        return Backtester(md, strat, c["costs"], initial_equity, c["engine"], guarded=guarded)
+
+    folds = make_context_folds(start, end, int(o.get("in_sample_days", 504)), int(o.get("out_of_sample_days", 126)))
+    clock = Clock()
+    dates = [d for d in mcal.trading_days(start, end) if rebalance_day(d, c["strategy"].rebalance_every)]
+    progress(f"warming {len(dates)} screener factor tables ...")
+    prewarm_factor_cache(screener_for(GuardedProvider(md, clock)), clock, dates, factor_cache, processes)
+    proxy = md.bars(c["regime"].proxy)
+    ctx = Context(make, proxy, c["regime"], folds, c["strategy"], objective_from_settings(o))
+    out = Path(out_dir or config.root / "reports") / f"optimize_{datetime.now():%Y%m%d_%H%M%S}"
+    live = Path(config.source_path)
+    target = live if write else out / "settings.optimized.yaml"
+    return run_study(ctx, proxy["close"], o, out, int(o.get("budget", 12)), 4, c["strategy"], target, live, synthetic=False,
+                     data_label=f"{getattr(provider, 'name', 'provider')} historical data", processes=processes, emit=progress)

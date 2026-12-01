@@ -6,7 +6,8 @@
     python main.py run               # one full recommendation cycle (stub)
     python main.py risk-status       # circuit-breaker state (persisted)
     python main.py risk-reset        # manual reset after the 18% full stop (asks for confirmation)
-    python main.py backtest --start 2022-01-03 --end 2024-12-31   (stub)
+    python main.py backtest --start 2022-01-03 --end 2024-12-31   # walk-forward, out-of-sample report
+    python main.py optimize --start 2019-01-02 --end 2025-12-31 [--write]   # nested walk-forward optimization
     streamlit run adesk/monitor/dashboard.py                       (stub)
 
 This program produces recommendations only. It never places orders.
@@ -163,6 +164,15 @@ def _cmd_backtest(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_optimize(args: argparse.Namespace) -> int:
+    from adesk.backtest.runner import run_optimize
+
+    config = load_config(args.settings, args.env_file)
+    setup_from_config(config)
+    run_optimize(config, date.fromisoformat(args.start), date.fromisoformat(args.end), args.equity, write=args.write)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="adesk", description="Regime-aware recommendation system (recommendations only; never places orders).")
     p.add_argument("--settings", type=Path, default=None, help="path to settings.yaml")
@@ -194,6 +204,13 @@ def build_parser() -> argparse.ArgumentParser:
     bt.add_argument("--end", required=True, help="YYYY-MM-DD")
     bt.add_argument("--equity", type=float, default=25000.0, help="initial equity")
     bt.set_defaults(func=_cmd_backtest)
+
+    op = sub.add_parser("optimize", help="nested walk-forward parameter optimization (honest: reports the overfit premium)")
+    op.add_argument("--start", required=True, help="YYYY-MM-DD")
+    op.add_argument("--end", required=True, help="YYYY-MM-DD")
+    op.add_argument("--equity", type=float, default=100000.0, help="initial equity")
+    op.add_argument("--write", action="store_true", help="write the chosen values (with provenance) into settings.yaml; a backup is kept")
+    op.set_defaults(func=_cmd_optimize)
     return p
 
 

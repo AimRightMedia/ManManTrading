@@ -513,6 +513,33 @@ backtest:
     assignment_fee: 0.0          # USD per assigned/exercised contract.
 
 # -----------------------------------------------------------------------------
+# optimize -- parameter search (python main.py optimize). Tune as LITTLE as possible:
+# every dimension costs statistical confidence. Only nested walk-forward results count.
+# -----------------------------------------------------------------------------
+optimize:
+  max_dimensions: 7              # The harness refuses a larger search space. Hard cap in code: 8. Fewer is better.
+  budget: 12                     # Configurations scored per in-sample window (drawn once; default always included). = trials in the deflated Sharpe.
+  seed: 7
+  in_sample_days: 504
+  out_of_sample_days: 126
+  objective:
+    dd_floor: 0.05               # CAGR / max(maxDD, floor). Drawdowns below the floor are not rewarded further.
+    min_trades: 5                # Fewer trades in a window = invalid (not measurable), not merely poor.
+    # A drawdown >= the 18% full-stop ceiling (risk.circuit_breakers) makes a configuration INVALID, not low-ranked.
+  search_space:                  # Each dimension's default MUST equal the live setting, so "defaults" = the never-optimized baseline.
+    - {name: income_delta_range, kind: income_short_delta, regimes: [range], values: [0.14, 0.18, 0.24], default: 0.18}
+    - {name: income_delta_trend, kind: income_short_delta, regimes: [bull, bear], values: [0.14, 0.18, 0.24], default: 0.18}
+    - {name: income_dte, kind: income_target_dte, values: [30, 35, 45], default: 35}
+    - {name: profit_target_pct, kind: profit_target_pct, values: [40, 50, 65], default: 50}
+    - {name: atr_stop_scale, kind: atr_stop_scale, values: [0.85, 1.0, 1.2], default: 1.0}
+    - {name: regime_confidence, kind: regime_confidence_threshold, values: [0.5, 0.6], default: 0.5}
+    - {name: sleeve_allocation, kind: sleeve_allocation, values: ["45/35/20", "55/25/20", "35/35/30"], default: "45/35/20"}
+  stress_windows:                # Fixed calendar windows; a vol-spike and a low-vol grind window are also found from the data.
+    - {name: covid_crash_2020, start: 2020-02-19, end: 2020-04-30}
+    - {name: drawdown_2022, start: 2022-01-03, end: 2022-10-14}
+  monte_carlo_runs: 5000
+
+# -----------------------------------------------------------------------------
 # paths -- relative to the project root
 # -----------------------------------------------------------------------------
 paths:

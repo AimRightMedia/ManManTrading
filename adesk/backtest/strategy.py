@@ -56,6 +56,36 @@ def _sha(obj: Any) -> str:
     return hashlib.sha256(json.dumps(obj, sort_keys=True, default=repr).encode()).hexdigest()[:16]
 
 
+_EPOCH = date(2000, 1, 3)
+
+
+def rebalance_day(d: date, every: int) -> bool:
+    """A FIXED calendar schedule (business days since 2000-01-03), so every configuration and every
+    window screens on the same dates -- comparable runs, shareable caches."""
+    return every <= 1 or int(np.busday_count(_EPOCH, d)) % every == 0
+
+
+class CachedScreener:
+    """Wraps a Screener; memoizes its factor table per date (it depends only on point-in-time data, never on
+    tuned parameters). Selection (hysteresis, regime blend) still runs every call. ``cache`` may be shared."""
+
+    def __init__(self, screener: Any, cache: dict | None = None) -> None:
+        self.inner, self.cache = screener, cache if cache is not None else {}
+        self.builder, self.iv_source, self.config = screener.builder, screener.iv_source, screener.config
+        orig = screener.factor_table
+
+        def factor_table(as_of, uni=None):
+            if uni is not None:
+                return orig(as_of, uni)
+            if as_of not in self.cache:
+                self.cache[as_of] = orig(as_of)
+            return self.cache[as_of]
+        screener.factor_table = factor_table
+
+    def screen(self, *a: Any, **k: Any) -> Any:
+        return self.inner.screen(*a, **k)
+
+
 # --------------------------------------------------------------------------- regime sources
 class IncrementalFilter:
     """Forward filter continued bar by bar: the exact recursion of ``hmm_regime.forward_filter``,
@@ -219,6 +249,8 @@ class StrategyConfig:
     max_dte: int = 100
     market_proxy: str = "SPY"
     no_pyramiding: bool = True           # skip new entries on a name already held in the same sleeve
+    equity_horizons: tuple[str, ...] | None = None   # None = all; ("swing",) / ("position",) for horizon variants
+    label: str = "default"               # variant name (structure/horizon), part of the fingerprint
 
 
 class SystemStrategy:
@@ -230,7 +262,8 @@ class SystemStrategy:
         bad = set(config.sleeves) - set(SLEEVES)
         if bad:
             raise ValueError(f"unknown sleeves {bad}")
-        self.screener, self.regime, self.cfg, self.analyst = screener, regime, config, analyst
+        self.screener, self.regime, self.base_cfg, self.cfg, self.analyst = screener, regime, config, config, analyst
+        self.chain_cache: dict | None = None             # optional shared cache of enriched chains (parameter-independent)
         self.sectors = {k.upper(): v for k, v in (sectors or getattr(getattr(screener, "builder", None), "sectors", {}) or {}).items()}
         self.iv_source = iv_source if iv_source is not None else getattr(screener, "iv_source", None)
         self.state_dir = Path(state_dir or tempfile.mkdtemp(prefix="adesk-bt-"))
@@ -239,9 +272,15 @@ class SystemStrategy:
         self.apply(params)
 
     # ---- parameters -------------------------------------------------------
-    def apply(self, params: StrategyParams) -> None:
-        """Install tunables. Only called BETWEEN segments; a call during a frozen segment trips the freeze check."""
+    def apply(self, params: Any) -> None:
+        """Install tunables. Only called BETWEEN segments; a call during a frozen segment trips the freeze check.
+        ``params`` is a :class:`StrategyParams` or anything with ``configure(base_cfg) -> (StrategyConfig, StrategyParams)``
+        (the optimizer's ParamSet)."""
         self.params = params
+        if hasattr(params, "configure"):
+            self.cfg, params = params.configure(self.base_cfg)
+        else:
+            self.cfg = self.base_cfg
         c = self.cfg
         self.eq_engine = EquityEngine(replace(c.equity, min_conviction=params.equity_min_conviction,
                                               confidence_threshold=max(params.regime_confidence_threshold, c.equity.confidence_floor)))
@@ -255,7 +294,7 @@ class SystemStrategy:
     def fingerprint(self) -> str:
         return _sha({"params": self.params.as_dict(), "regime": self.regime.fingerprint(), "equity": repr(self.eq_engine.config),
                      "options": repr(self.opt_engine.config), "risk": repr(self.risk.limits), "ranker": repr(self.cfg.ranker),
-                     "sleeves": list(self.cfg.sleeves)})
+                     "sleeves": list(self.cfg.sleeves), "horizons": self.cfg.equity_horizons, "label": self.cfg.label})
 
     # ---- helpers ----------------------------------------------------------
     def _bars(self, provider: Any, sym: str, d: date, days: int = 800) -> pd.DataFrame:
@@ -334,6 +373,26 @@ class SystemStrategy:
             out.append(OptionExit(p.id, f"{label}: {m.reason}", m.action))
         return out
 
+    def _enriched(self, prov: Any, sym: str, d: date) -> tuple[pd.DataFrame, float] | None:
+        """All expirations >= the open floor out to max_dte on session d, with IV/Greeks (cached; parameter-independent)."""
+        key = (sym, d, self.cfg.max_dte)
+        if self.chain_cache is not None and key in self.chain_cache:
+            return self.chain_cache[key]
+        oc = self.opt_engine.config
+        try:
+            exps = [e for e in prov.expirations(sym, d, self.cfg.max_dte) if (e - d).days >= R.OPEN_DTE_FLOOR]
+            raw = pd.concat([prov.chain(sym, e, d) for e in exps], ignore_index=True) if exps else None
+        except KeyError:
+            raw = None
+        out = None
+        if raw is not None and not raw.empty:
+            spot = float(raw["underlying_price"].dropna().iloc[0])
+            q = float(oc.dividend_yields.get(sym, oc.dividend_yields.get("__default__", 0.0)))
+            out = (enrich_chain(raw, spot, oc.r, q, valuation_time=mcal.snapshot_time(d)), spot)
+        if self.chain_cache is not None:
+            self.chain_cache[key] = out
+        return out
+
     # ---- the decision -----------------------------------------------------
     def decide(self, ctx: DecisionContext) -> Decision:
         d, prov, book = ctx.as_of, ctx.provider, ctx.book
@@ -341,7 +400,7 @@ class SystemStrategy:
         orders = self.manage(ctx, regime)
         info: dict[str, Any] = {}
         self.bar_count += 1
-        if regime == "unknown" or (self.bar_count - 1) % self.cfg.rebalance_every:
+        if regime == "unknown" or not rebalance_day(d, self.cfg.rebalance_every):
             return Decision(orders, regime, probs, info)
         closing = {o.position_id for o in orders if isinstance(o, (EquityExit, OptionExit))}
         held = {(p.sleeve, p.symbol) for p in book.equities.values() if p.id not in closing} | \
@@ -354,22 +413,16 @@ class SystemStrategy:
                 if self.cfg.no_pyramiding and ("equity", c.symbol) in held:
                     continue
                 r = self.eq_engine.recommend_equity(c, self._bars(prov, c.symbol, d), regime, probs, as_of=d, market_bars=market)
-                if r is not None:
+                if r is not None and (self.cfg.equity_horizons is None or r.horizon in self.cfg.equity_horizons):
                     eq_recs.append(r)
         opt_sleeves = {"income", "asymmetric"} & set(self.cfg.sleeves)
         if opt_sleeves:
             oc = self.opt_engine.config
             for c in [c for c in screen.candidates if c.options_eligible][: self.cfg.max_option_candidates]:
-                try:
-                    exps = [e for e in prov.expirations(c.symbol, d, self.cfg.max_dte) if (e - d).days >= R.OPEN_DTE_FLOOR]
-                    raw = pd.concat([prov.chain(c.symbol, e, d) for e in exps], ignore_index=True) if exps else None
-                except KeyError:
-                    raw = None
-                if raw is None or raw.empty:
+                got = self._enriched(prov, c.symbol, d)
+                if got is None:
                     continue
-                spot = float(raw["underlying_price"].dropna().iloc[0])
-                q = float(oc.dividend_yields.get(c.symbol, oc.dividend_yields.get("__default__", 0.0)))
-                chain = enrich_chain(raw, spot, oc.r, q, valuation_time=mcal.snapshot_time(d))
+                chain, spot = got
                 ivr = c.iv_rank if c.iv_rank is not None and math.isfinite(c.iv_rank) else None
                 for r in self.opt_engine.propose_structure(c.symbol, self._bars(prov, c.symbol, d), chain, regime, probs, ivr, as_of=d, spot=spot,
                                                            days_to_earnings=c.days_to_earnings):

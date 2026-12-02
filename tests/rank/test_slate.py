@@ -56,7 +56,7 @@ def test_full_slate_end_to_end(bars, tmp_path):
 def test_no_positions_gives_empty_management_with_note(bars):
     eqs, opts = mixed_set()
     s = SlateBuilder(RankerConfig(), lambda x: bars[x], sectors=SECTOR_OF).build_slate(AS_OF, eqs, opts)
-    assert s.management_actions == [] and "Prompt 14" in s.diagnostics["management_note"]
+    assert s.management_actions == [] and "track-sync" in s.diagnostics["management_note"]
 
 
 def test_overflow_when_a_sleeve_is_empty(bars):

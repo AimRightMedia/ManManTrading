@@ -153,7 +153,7 @@ class SlateBuilder:
 
     # ------------------------------------------------------------------
     def management_actions(self, as_of: date, open_positions: Iterable[Any]) -> list[dict[str, Any]]:
-        """Evaluate every tracked position. (Prompt 14 supplies the tracked positions; empty until then.)"""
+        """Evaluate every tracked position. (adesk.track supplies the tracked positions.)"""
         from adesk.signals.levels import OpenPosition, manage_position
         from adesk.structures.engine import OpenStructure, evaluate_open_structure
 
@@ -270,7 +270,7 @@ class SlateBuilder:
             "exposure": sel.exposure, "cluster_breakdown": cluster_breakdown,
             "sector_breakdown": dict(Counter(e.sector for e in entries)),
             "order_before_diversification": sel.order_before, "order_after_diversification": sel.order_after,
-            "management_note": None if mgmt else "no tracked open positions (position tracking is built in Prompt 14)",
+            "management_note": None if mgmt else "no tracked open positions supplied (run track-sync; see adesk.track)",
         })
         slate = Slate(as_of.isoformat(), mgmt, entries, diagnostics, clean(dropped), clean([dataclasses.asdict(e) for e in events]))
         if self.audit is not None:

@@ -404,6 +404,47 @@ It writes `settings.yaml` only with `--write`, keeping a backup and adding a pro
   They write `reports/optimize_checkpoints/settings.optimized.yaml` and **never touch the live settings.yaml**.
   Parameters optimized on synthetic data are refused for the live file.
 
+## Position tracking and attribution (read-only)
+
+This layer measures three different things: what the system said, what you did, and what you got.
+It only ever calls GET endpoints: balances, positions and historical orders.
+It refuses a token that carries the `Trade` scope before reading anything.
+
+- **Sync**: `python main.py track-sync` runs one cycle.
+  - Fetches balances and positions and parses the option symbols (both TradeStation and OCC forms).
+  - Reassembles the legs into structures: verticals, iron condors, diagonals/calendars, covered calls and cash-secured puts.
+  - Flags any unpaired short leg as **CRITICAL** (naked risk). The command exits with code 2 when one exists.
+  - Pulls filled orders and reconciles against the last snapshot: new, closed, size change, manual.
+  - Reviews every open position.
+  - Everything is persisted to `state/track.duckdb`.
+- **Fills are kept locally.** The broker only returns about 90 days of order history, so the local DuckDB file is the long-term record.
+  Sync at least every 60 days; the sync warns when a gap means some fills can no longer be retrieved.
+- **Matching** scores each position against every recommendation on:
+  - symbol, direction and structure shape;
+  - strike and expiration proximity;
+  - timing (a fill can't come before its recommendation and must be within 10 days of it);
+  - size similarity, which only breaks ties between near-identical recommendations.
+
+  Each match records its deviation: strike, size versus the risk layer's size, entry price versus the modeled price, and delay.
+  A position below the confidence threshold is *manual*. A recommendation never acted on is *skipped* and stays in the recommended track as a shadow position.
+  Thresholds are under `track.match` in settings.yaml.
+- **Three tracks** (`python main.py track-report --start … --end …`):
+  - *recommended*: every recommendation, at modeled prices and risk-layer sizes, managed by the live exit rules.
+  - *actual*: built only from the fills, using FIFO lots per instrument. Uses real prices, sizes, commissions and slippage, and includes manual trades.
+  - *quant-only*: the recommended track with analyst vetoes reversed and every multiplier set to 1.0.
+
+  All three are marked with the same prices and reported with the backtester's metric set.
+- **Degradation report**: realized win rate, average win and loss, and slippage per trade.
+  These are compared with the latest backtest's `summary.json` (written by `main.py backtest`) and with its fill model.
+  The report also gives the execution gap (actual vs recommended) and the analyst's value (recommended vs quant-only).
+- **Attribution** on the actual track: by sleeve, regime, strategy, symbol and conviction decile.
+  It states plainly whether conviction predicts return on risk.
+- **Open-position review**: hold, close at target, close at stop, close at the DTE floor, roll, adjust the stop, or close a naked leg, each with a reason.
+  A matched position's exit plan is re-anchored to your actual fill.
+  Alerts fire for: past target, past stop, inside `MANAGE_DTE_FLOOR`, unpaired leg, and unmatched position. Nothing is closed automatically.
+- New recommendations enter the ledger through `adesk.track.recs.ingest_slate`: the slate, the risk decisions, and the vetoed candidates with their quant-only size.
+- Checkpoints (offline: fake account plus a synthetic history and a simulated imperfect trader): `python scripts/track_checkpoints.py [--quick]`.
+
 ## Audit trail and state
 
 - `state/audit/recommendations.jsonl` — one JSON line per recommendation ever produced,

@@ -553,6 +553,22 @@ paths:
   analyst_cache: cache/analyst_cache.duckdb     # LLM response cache (input-hash keyed). Deleting it forces fresh (paid) calls.
   analyst_attribution_db: state/analyst_attribution.duckdb  # quant vs post-analyst conviction + outcomes, for the analyst report.  # Append-only, every screener run incl. names screened out and why.
   model_dir: state/models                       # Persisted regime models.
+  track_db: state/track.duckdb                  # Position/fill/recommendation tracking store (the long-term fill record; the broker forgets after ~90 days).
+
+# -----------------------------------------------------------------------------
+# track -- position sync, recommendation matching, three-track performance.
+# Read-only: GET balances/positions/historicalorders only. Sync fills at least
+# every 60 days (the broker's historical-orders window is ~90).
+# -----------------------------------------------------------------------------
+track:
+  start_equity: null             # Track curves start here; null = the first synced account equity.
+  match:
+    threshold: 0.55              # Minimum match confidence (0-1). Below it a position is "manual".
+    max_delay_days: 10           # A fill later than this after the recommendation is not "taking it".
+    strike_tolerance_pct: 5.0    # Mean strike distance (% of strike) that scores zero on strike proximity.
+    expiration_tolerance_days: 30
+    entry_tolerance_pct: 10.0    # Equity entry-price distance that scores zero.
+    act_window_days: 5           # Unmatched after this many days -> "skipped" (shadow-tracked).
 
 # -----------------------------------------------------------------------------
 # logging

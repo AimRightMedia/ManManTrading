@@ -76,6 +76,9 @@ def run_backtest(config: Any, start: date, end: date, initial_equity: float, pro
     wf.trades.to_csv(out / "trades.csv", index=False)
     wf.fills.to_csv(out / "fills.csv", index=False)
     wf.table().to_csv(out / "folds.csv", index=False)
+    from adesk.track.analysis import performance_summary          # what live tracking compares itself against
+
+    (out / "summary.json").write_text(json.dumps(performance_summary(report.performance, c["costs"]), default=str, indent=2))
     progress(report.text())
     progress(f"written to {out}")
     return wf, report

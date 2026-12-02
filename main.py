@@ -173,6 +173,22 @@ def _cmd_optimize(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_track_sync(args: argparse.Namespace) -> int:
+    from adesk.track.cli import track_sync
+
+    config = load_config(args.settings, args.env_file)
+    setup_from_config(config)
+    return track_sync(config)
+
+
+def _cmd_track_report(args: argparse.Namespace) -> int:
+    from adesk.track.cli import track_report
+
+    config = load_config(args.settings, args.env_file)
+    setup_from_config(config)
+    return track_report(config, date.fromisoformat(args.start), date.fromisoformat(args.end), args.equity)
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="adesk", description="Regime-aware recommendation system (recommendations only; never places orders).")
     p.add_argument("--settings", type=Path, default=None, help="path to settings.yaml")
@@ -211,6 +227,14 @@ def build_parser() -> argparse.ArgumentParser:
     op.add_argument("--equity", type=float, default=100000.0, help="initial equity")
     op.add_argument("--write", action="store_true", help="write the chosen values (with provenance) into settings.yaml; a backup is kept")
     op.set_defaults(func=_cmd_optimize)
+
+    sub.add_parser("track-sync", help="read-only: sync positions/balances/fills, match to recommendations, review open positions"
+                   ).set_defaults(func=_cmd_track_sync)
+    tr = sub.add_parser("track-report", help="recommended vs actual vs quant-only tracks, degradation vs backtest, attribution")
+    tr.add_argument("--start", required=True, help="YYYY-MM-DD")
+    tr.add_argument("--end", required=True, help="YYYY-MM-DD")
+    tr.add_argument("--equity", type=float, default=None, help="starting equity for the curves (default: track.start_equity / first synced equity)")
+    tr.set_defaults(func=_cmd_track_report)
     return p
 
 

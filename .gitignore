@@ -21,3 +21,4 @@ htmlcov/
 *.egg-info/
 .venv/
 venv/
+demo_session/

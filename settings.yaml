@@ -479,6 +479,24 @@ delivery:
     max_urgent_per_hour: 12             # Safety valve against an alert storm; excess urgent alerts fold into the next digest.
 
 # -----------------------------------------------------------------------------
+# loop -- the scheduled run loop: retries and the stale-data guards.
+# Stale or incomplete data SUPPRESSES new recommendations (per name or for the whole cycle) and alerts;
+# open positions are still managed.
+# -----------------------------------------------------------------------------
+loop:
+  quote_max_age_seconds: 900           # During the session, a quote older than this is stale. Safe range: 60-1800.
+  closed_quote_tolerance_minutes: 30   # Outside the session a quote must be from the last session's close (minus this).
+  max_bar_lag_sessions: 1              # The latest daily bar must come from the last completed session.
+  min_chain_rows: 8                    # A chain with fewer rows (or missing calls/puts) is incomplete.
+  min_chain_two_sided_pct: 50          # Below this share of two-sided quotes the chain is unusable.
+  retry_attempts: 3                    # Transient network errors (5xx, 429, timeouts) are retried this many times...
+  retry_backoff_seconds: 2.0           # ...with exponential backoff from this base. Quota exhaustion is never retried.
+  bars_lookback_days: 800
+  regime_lookback_days: 2200
+  max_option_candidates: 10            # Option chains are pulled for at most this many screened names per cycle.
+  track_start: null                    # First date of the performance tracks (null = first recommendation).
+
+# -----------------------------------------------------------------------------
 # monitor -- dashboard caching + health thresholds (top-of-page health bar, silent-system alarm)
 # -----------------------------------------------------------------------------
 monitor:
@@ -586,6 +604,7 @@ paths:
   audit_log: state/audit/recommendations.jsonl  # Append-only, every recommendation ever produced. Never edit or delete.
   analyst_audit_log: state/audit/analyst.jsonl  # Append-only, every analyst prompt/response.
   screen_audit_log: state/audit/screener.jsonl
+  decision_log: state/audit/decisions.jsonl     # One structured line per symbol per cycle (regime, conviction, sleeve, action, reason).
   analyst_cache: cache/analyst_cache.duckdb     # LLM response cache (input-hash keyed). Deleting it forces fresh (paid) calls.
   analyst_attribution_db: state/analyst_attribution.duckdb  # quant vs post-analyst conviction + outcomes, for the analyst report.  # Append-only, every screener run incl. names screened out and why.
   model_dir: state/models                       # Persisted regime models.

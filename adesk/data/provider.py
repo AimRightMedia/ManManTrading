@@ -94,7 +94,11 @@ class TradeStationProvider:
         self._require_today(as_of)
         q = self.client.get_quotes([symbol])
         q = q.get(symbol) or q.get(symbol.upper()) or {}
-        return _quote_dict(float(q.get("bid", float("nan"))), float(q.get("ask", float("nan"))))
+        out = _quote_dict(float(q.get("bid", float("nan"))), float(q.get("ask", float("nan"))))
+        ts = (q.get("raw") or {}).get("TradeTime")
+        if ts:
+            out["ts"] = pd.Timestamp(ts).tz_localize("UTC") if pd.Timestamp(ts).tzinfo is None else pd.Timestamp(ts).tz_convert("UTC")
+        return out
 
     def expirations(self, underlying: str, as_of: date, max_dte: int = 120) -> list[date]:
         self._require_today(as_of)

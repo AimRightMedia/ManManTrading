@@ -1,156 +1,447 @@
 # adesk — regime-aware stock & options recommendation system
 
 > [!IMPORTANT]
-> **This system produces recommendations only. You are the execution layer.**
->
-> adesk reads market data and produces a ranked list of trade *ideas* plus a monitoring
-> dashboard. It never submits, modifies, or cancels an order, and it never will.
-> There is **no `execution/` module**. That is an **architectural guarantee, not an
-> omission**. It is enforced in code and in tests:
->
-> - The TradeStation client allows only HTTP `GET`, and only on market-data and
->   account-read paths (`adesk/data/tradestation.py`).
-> - OAuth requests exactly `openid offline_access profile MarketData ReadAccount OptionSpreads`.
->   **The scope list is the security model**: without `Trade`, the issued token is
->   structurally incapable of placing an order. Every token response (login and every
->   20-minute refresh) is checked, and a granted `Trade` scope is a fatal error
->   (`adesk/auth/tradestation_oauth.py`). The scope list is a code constant, not a setting.
-> - The only HTTP POST in the package goes to the sign-in host's `/oauth/token`;
->   `tests/test_no_write_paths.py` audits the AST to keep it that way.
-> - `tests/test_scaffold.py` fails the build if any module in the package mentions the
->   broker's order-placement endpoint token, or if a module named `execution` appears.
->
-> Every trade you place is your decision, placed by you, in your broker's own interface.
+> **This system produces recommendations for a human to evaluate. It never places, modifies or cancels an order.**
+> It is **not investment advice**. Past backtested performance does not predict future results.
+> Options trading can lose more than the premium paid in undefined-risk structures (naked short options) —
+> **this system does not use them, and that is deliberate**: every options structure it recommends has a known,
+> bounded maximum loss at entry, and an unpaired short leg in your account is flagged as a critical alert.
+> Read the [go-live protocol](#go-live-protocol) before acting on any recommendation with real money.
 
-**Status:** scaffold only. Infrastructure (config, logging, state, audit) works. Every
-trading module is a typed stub that raises `NotImplementedError`.
+There is **no order path**, and that is an architectural guarantee enforced in code and tests:
+
+- The TradeStation client can only issue HTTP `GET`s, and only on market-data and account-read paths.
+- OAuth requests `openid offline_access profile MarketData ReadAccount OptionSpreads` and nothing else.
+  - Without `Trade`, the token cannot place an order.
+  - Every token response is checked, and a granted `Trade` scope is a fatal error.
+- The only write-type requests in the whole package are:
+  - the OAuth token request to the sign-in host;
+  - notifications you configure (a webhook POST or an email). The webhook sender refuses broker hosts.
+- `tests/test_no_write_paths.py` (static analysis) and `tests/integration/test_pipeline_quality.py::test_runtime_execution_absence_every_request_is_a_get` (runtime: every request a full set of cycles makes is a GET) keep it that way.
 
 ---
 
 ## Architecture
 
+```mermaid
+flowchart TD
+    subgraph sources [Data, read-only]
+        TS[TradeStation v3<br/>quotes · bars · chains · balances · positions · fills]
+        PG[Polygon<br/>historical chains, real bid/ask<br/>backtests + performance tracks]
+    end
+    subgraph loop [run_cycle: premarket · intraday · postclose]
+        G{stale-data guards<br/>quote age · chain completeness · feed up}
+        SYNC[track: sync positions + fills<br/>reassemble structures · match to recs]
+        REG[regime: 5-state HMM<br/>forward filter only]
+        MAN[MANAGEMENT of open positions<br/>always first]
+        BRK[risk: circuit breakers]
+        SCR[universe + screener<br/>regime-weighted factors]
+        SIG[signals: equity sleeve]
+        STR[structures: defined-risk options<br/>OPEN_DTE_FLOOR = 14]
+        AN[analyst LLM<br/>VETO / DOWNGRADE ONLY]
+        RANK[rank: normalize · dedupe · diversify · sleeve slots]
+        RISK[risk: sizing + every limit<br/>final say]
+    end
+    subgraph out [Outputs]
+        BRIEF[pre-market brief<br/>numbers validated]
+        ALERT[alerts<br/>urgent now, rest digested]
+        DASH[dashboard<br/>read-only]
+        TRK[three tracks<br/>recommended · actual · quant-only]
+    end
+    YOU((YOU decide,<br/>and place trades yourself))
+    TS --> G --> SYNC --> REG --> MAN --> BRK --> SCR --> SIG & STR --> AN --> RANK --> RISK
+    PG --> TRK
+    RISK --> BRIEF & ALERT & DASH
+    MAN --> BRIEF & ALERT
+    BRIEF & ALERT & DASH --> YOU
+    YOU -. your fills .-> TS
+    SYNC --> TRK
 ```
-                ┌───────────────────────── settings.yaml (every tunable) + .env (secrets)
-                ▼
-  TradeStation v3 (read-only) ──┐      Polygon.io (historical chains, real bid/ask)
-   quotes, bars, chains,        │                 │
-   balances, positions          ▼                 ▼
-                          ┌──────────── data/ (+ DuckDB cache) ───────────┐
-                          ▼                                               ▼
-   risk: circuit breakers ──► regime/ (HMM, 5 states) ──► universe/ ──► signals/ + greeks/
-                                                                          │
-                                                                          ▼
-                                                       structures/ (defined-risk only)
-                                                                          │
-                                       analyst/ (LLM, VETO-ONLY) ◄────────┤
-                                                                          ▼
-                                                  risk/ (sizing + every limit, final say)
-                                                                          │
-                                                                          ▼
-                                                    rank/ (sleeve budgets, daily cap)
-                                                                          │
-               audit.jsonl ◄── audit / state ◄────────────────────────────┤
-                                                                          ▼
-                                           report/ (pre-market brief, alerts)  monitor/ (dashboard)
-                                                                          │
-                                                                          ▼
-                                                           YOU (decide, and place the trade yourself)
-                                                                          │
-                                         track/ (reads your positions, raises exit *alerts*)
-```
+
+Stale or failed data **suppresses new recommendations** (for one name, or for the whole cycle) and raises an alert.
+Management of open positions still runs.
 
 **Who has authority over what:**
 
 | Layer | Can create ideas | Can resize | Can block |
 |---|---|---|---|
 | Deterministic engine (signals → structures) | yes | — | — |
-| LLM analyst | **no** | **no** | yes (veto only) |
+| LLM analyst | **no** | **down only** (multiplier ≤ 1) | yes (veto) |
 | Risk engine | no | yes (down only) | yes (final) |
 | You | — | — | you decide everything |
 
-**Sleeves** (shares of the risk budget, set in `settings.yaml`): `income` 45% (defined-risk
-credit spreads / iron condors), `asymmetric` 35% (debit spreads, reward:risk ≥ 2.5),
-`equity` 20% (long stock with ATR stops). Each sleeve only runs in its allowed regimes.
+**Sleeves** are shares of the risk budget, set in `settings.yaml`. Each sleeve runs only in its allowed regimes.
+
+| Sleeve | Budget | What it holds |
+|---|---|---|
+| `income` | 45% | Defined-risk credit spreads and iron condors |
+| `asymmetric` | 35% | Debit spreads and diagonals, reward:risk ≥ 2.5 |
+| `equity` | 20% | Stock with ATR stops |
 
 ## Directory map
 
 ```
 .
-├── main.py                  CLI: validate | run | backtest
-├── settings.yaml            every tunable, commented, conservative defaults
-├── .env.example             secret placeholders (copy to .env, never commit)
-├── requirements.txt         pinned dependencies (no TradeStation SDK, no pricing library)
-├── pytest.ini
+├── main.py                  CLI (see the CLI reference below)
+├── settings.yaml            every tunable, commented; hard ceilings live in code and cannot be loosened here
+├── .env.example             secret placeholders (copy to .env; .env is git-ignored)
+├── requirements.txt         pinned dependencies (no broker SDK, no pricing library)
+├── pytest.ini               test config; the `live` marker = real network, skipped without credentials
 ├── adesk/
-│   ├── __init__.py          package + architectural guarantee
-│   ├── config.py            settings.yaml + env overlay, loud validation
+│   ├── pipeline.py          run_cycle(mode), stale-data guards, retry/backoff, Scheduler (the loop), graceful shutdown
+│   ├── config.py            settings.yaml + .env overlay, loud validation
 │   ├── logging_setup.py     structured, rotating, secret-redacting logs
-│   ├── state.py             JSON snapshot + DuckDB recommendation history
-│   ├── audit.py             append-only JSONL audit trail
-│   ├── schemas.py           shared dataclasses (the contracts between stages)
-│   ├── pipeline.py          run orchestration (stub)
-│   ├── auth/                TradeStation OAuth2, read scopes only
-│   ├── data/                tradestation.py (live) · polygon.py (history) · cache.py (DuckDB)
-│   │                        calendar.py · provider.py (DataProvider protocol) · backfill.py
-│   ├── regime/              features.py · hmm_regime.py (forward filter) · engine.py (rolling)
-│   ├── greeks/              black_scholes.py (price, Greeks, IV) · chain.py (enrich, smile, IV rank)
-│   │                        probability.py · structure_math.py (legs, economics, selection) · rates.py
-│   ├── universe/            universe.py (hard gates) · factors.py · screener.py (regime blend, hysteresis)
-│   │                        sources.py (membership, earnings) · iv_history.py
-│   ├── signals/             equity sleeve: strategies.py (trend, mean reversion, momentum, defensive)
-│   │                        levels.py (R:R gate, trailing stops) · equity.py (recommend_equity) · indicators.py
-│   ├── structures/          rules.py (14-DTE floor constant, hard rules, exit plans) · library.py (structures)
-│   │                        engine.py (propose_structure, evaluate_open_structure)
-│   ├── analyst/             news.py (point-in-time) · context.py · analyst.py (LLM, cache, validation)
-│   │                        contract.py (veto/downgrade-only enforcement) · attribution.py · client.py
-│   ├── risk/                sizing, limits, circuit breakers
-│   ├── rank/                normalize.py (common score) · conflicts.py · diversify.py (clusters, caps, slots)
-│   │                        slate.py (build_slate, management first, audit + exact reconstruction)
-│   ├── backtest/            walk-forward on real historical bid/ask
-│   ├── track/               position sync + exit alerts
-│   ├── report/              pre-market brief + alert delivery
-│   └── monitor/             Streamlit dashboard + health checks
-├── scripts/                 live checkpoint runners (TradeStation, Polygon, regime)
-└── tests/                   mirrors adesk/ ; test_scaffold.py is the smoke test
+│   ├── state.py · audit.py  JSON snapshot (atomic) · append-only JSONL audit trail
+│   ├── auth/                TradeStation OAuth2, read scopes only, background refresh
+│   ├── data/                tradestation.py (live, GET-only) · polygon.py (history) · cache.py · provider.py · calendar.py
+│   ├── regime/              features · HMM (forward filter) · rolling engine
+│   ├── greeks/              Black-Scholes, IV, chain enrichment, probabilities, structure math
+│   ├── universe/            hard gates · factors · regime-weighted screener with hysteresis
+│   ├── signals/             equity sleeve: strategies, levels (R:R gate, stops), recommend_equity
+│   ├── structures/          rules (DTE floors, hard rules, exit plans) · structure library · options engine
+│   ├── analyst/             LLM analyst, point-in-time news, contract enforcement (veto/downgrade only), attribution
+│   ├── rank/                normalization · conflicts · diversification · slate
+│   ├── risk/                hard ceilings · sizing · portfolio limits · circuit breakers · equity source
+│   ├── backtest/            event-driven walk-forward backtester, optimizer
+│   ├── track/               broker sync, structure reassembly, matching, three tracks, open-position review
+│   ├── report/              pre-market brief (validated), EOD recap, delivery channels
+│   └── monitor/             dashboard (Streamlit), health, alerts, monitor store, loop probes
+├── scripts/                 checkpoint runners (offline unless noted)
+└── tests/
+    ├── <module>/            unit tests per module (auth, data, regime, greeks, universe, signals, structures,
+    │                        analyst, rank, risk, backtest, track, monitor, report)
+    ├── integration/         full loop, resilience, pipeline-wide look-ahead, Greeks, risk stress, execution absence
+    └── live/                read-only connectivity tests (marker `live`; skipped cleanly without credentials)
 ```
 
-Runtime output (git-ignored): `logs/`, `state/` (snapshot, history DB, audit logs),
-`cache/`, `reports/`.
+Runtime output (git-ignored): `logs/`, `state/` (snapshot, DuckDB stores, audit and decision logs), `cache/`, `reports/`.
 
 ## Quick start
 
-1. **Clone and enter the project; use Python 3.11+.**
+Python 3.11+ (developed on 3.13). Steps 1–5 need no credentials.
+
+1. **Clone and install.**
    ```bash
-   python -m venv .venv
+   git clone <your fork URL> adesk && cd adesk
    ```
    ```bash
-   source .venv/bin/activate
+   python -m venv .venv && source .venv/bin/activate
    ```
-2. **Install the pinned dependencies.**
    ```bash
    pip install -r requirements.txt
    ```
-3. **Create your `.env` and log in to TradeStation once.** Fill in `TS_CLIENT_ID`,
-   `TS_CLIENT_SECRET`, `TS_ACCOUNT_ID`, `POLYGON_API_KEY`, `ANTHROPIC_API_KEY` (keep
-   `TS_ENVIRONMENT=sim`), then run the browser login. It catches the redirect on
-   `http://localhost:8080` (register that callback on your API key), writes
-   `TS_REFRESH_TOKEN` to `.env`, and refuses any token that was granted `Trade`.
+2. **Run the offline test suite.** It makes no network calls. Live tests are skipped and say why.
+   ```bash
+   python -m pytest -q
+   ```
+3. **See a full session offline.** No credentials needed: a synthetic market and a fake read-only broker drive the
+   real pipeline through pre-market, intraday and post-close. It prints every decision and writes the brief, recap
+   and decision log to `demo_session/`.
+   ```bash
+   python main.py demo
+   ```
+4. **Fill `.env`.** Copy the example, then set the following (secrets never go in `settings.yaml`):
+   - `TS_CLIENT_ID`, `TS_CLIENT_SECRET` and `TS_ACCOUNT_ID` from your TradeStation API key. Register the callback
+     `http://localhost:8080`, and keep `TS_ENVIRONMENT=sim` for the paper session.
+   - `POLYGON_API_KEY` (historical chains: backtests and performance tracks).
+   - `ANTHROPIC_API_KEY`, only if `analyst.enabled: true`. Set `analyst.enabled: false` to run fully deterministic.
    ```bash
    cp .env.example .env
    ```
+5. **Log in to TradeStation once.**
+   - A browser opens. Approve, and `TS_REFRESH_TOKEN` is written to `.env`.
+   - A token that was granted `Trade` is refused and not saved.
+   - Then confirm the read-only wiring against the real API.
    ```bash
    python main.py login
    ```
-4. **Review `settings.yaml`.** Defaults are conservative and paper-ready
-   (`account.equity_source: manual` with $25k). Change behavior here, not in Python.
-5. **Validate the configuration.** This fails loudly and names every missing key or secret.
+   ```bash
+   python -m pytest -m live -v
+   ```
+6. **Review `settings.yaml`, validate, and start the paper session.**
+   - Keep `account.equity_source: manual` for paper. Sizing is then a percentage of `manual_equity`, not your real balance.
+   - `validate` names every missing key or secret.
+   - `run` does one pre-market cycle now. `loop` runs the full schedule: pre-market 08:30, intraday every 30 min,
+     post-close 16:15 ET, trading days only. Ctrl-C finishes the current cycle, saves state and exits cleanly.
+   - In two more terminals, start the dashboard and schedule the watchdog (cron, every 5 minutes on weekdays).
    ```bash
    python main.py validate
    ```
-6. **Run the test suite.** No test makes a network call.
    ```bash
-   pytest --cov=adesk
+   python main.py run --mode premarket
    ```
+   ```bash
+   python main.py loop
+   ```
+   ```bash
+   python main.py dashboard
+   ```
+   ```bash
+   (crontab -l 2>/dev/null; echo "*/5 * * * 1-5 cd $PWD && .venv/bin/python main.py monitor-tick >> logs/monitor-tick.log 2>&1") | crontab -
+   ```
+
+The watchdog runs outside the loop on purpose. A loop that has died cannot report its own death. The cron tick can:
+it fires the **SYSTEM SILENT** alert when a scheduled cycle fails to complete.
+
+## How it works
+
+One pre-market cycle, in order (`adesk/pipeline.py`):
+
+1. **Probe and sync.**
+   - Token freshness and feed latency are recorded.
+   - Positions, balances and fills are read (GET only).
+   - Option legs are reassembled into structures. An unpaired short leg is a CRITICAL alert.
+   - Positions are matched to the recommendations that produced them; the deviations are recorded.
+2. **Regime.** A 5-state Gaussian HMM runs on the market proxy (`regime/`).
+   - States: crash, bear, range, bull, euphoria.
+   - It uses the **forward-filtered** probability only, refit on schedule on a rolling window.
+   - Bars never extend past the last completed session.
+3. **Manage open positions first.** Every position is evaluated against its exit plan: target, stop, time exit and
+   the 14-DTE management floor. That plan is re-anchored to your actual fill. This runs even when data is stale.
+4. **Circuit breakers.**
+   - Day drawdown ≥ 3% halves new sizes. Day drawdown ≥ 5% halts new entries.
+   - Drawdown of 18% from peak is a full stop, cleared only by manual reset.
+   - The thresholds are code constants. Config may only tighten them.
+5. **Screen.** Hard universe gates (price, liquidity, history), then factor scores weighted by regime probability,
+   with hysteresis so held names are not churned (`universe/`).
+6. **Signal → structure.**
+   - **Equity sleeve:** a regime-appropriate strategy, explicit entry/stop/target, and an R:R gate (`signals/`).
+   - **Options sleeves:** the chain is checked for completeness, enriched with IV and Greeks, and a defined-risk
+     structure is chosen (`structures/`).
+   - Every leg must be at least 14 DTE (`OPEN_DTE_FLOOR`), every leg must be liquid, and credit spreads must
+     collect at least the minimum credit-to-width.
+7. **Analyst.** An LLM reads the candidate and point-in-time news, and may **veto or downgrade only**. The contract
+   (`analyst/contract.py`) rejects any output that changes a strike, size or level, raises conviction, or names a
+   symbol it was not given.
+8. **Rank.** Scores are normalized across sleeves. Conflicts (same name, contradictions) are resolved. Correlation
+   clusters and sectors are capped, and slots are allocated by sleeve budget (`rank/`).
+9. **Risk.** Sizing is a percentage of equity. Every limit is checked in a fixed order: per name, premium at risk,
+   sleeve budget, portfolio delta/vega/gamma, cluster, sector, gross leverage and the daily cap. Each approval is
+   added to the portfolio before the next one is checked. The risk layer can always say no.
+10. **Output.**
+    - The slate goes into the recommendation ledger, including analyst-vetoed candidates (for the quant-only track).
+    - The **pre-market brief**: management actions first, then new ideas. Every number in the analyst's prose is
+      validated against the engine's data.
+    - **Alerts.**
+    - **One decision line per symbol** in `state/audit/decisions.jsonl`.
+
+Intraday cycles sync, mark, check exits and alert. The post-close cycle syncs fills, rebuilds the three performance
+tracks and delivers the recap.
+
+## CLI reference
+
+All commands accept `--settings PATH` and `--env-file PATH` (defaults: `settings.yaml` and `.env` in the project root).
+
+| Command | What it does |
+|---|---|
+| `validate` | Load and validate settings + secrets; lists every problem |
+| `login` | One-time browser OAuth login (read-only scopes) → `TS_REFRESH_TOKEN` in `.env` |
+| `run --mode premarket\|intraday\|postclose` | One cycle now, then exit (exit code 1 if the cycle failed) |
+| `loop` | The scheduled loop (trading days, early closes respected, background token refresh, clean Ctrl-C) |
+| `demo [--dir D]` | Offline paper session on synthetic data (no credentials) |
+| `dashboard [--live]` | Read-only Streamlit dashboard; `--live` reads positions/quotes from the broker (cached) |
+| `brief [--date D] [--no-deliver]` | Generate, archive (and deliver) the pre-market brief |
+| `recap [--date D]` | End-of-day recap |
+| `alerts` | One alert pass (urgent now, the rest into the digest) |
+| `health` | Print the health report; exit 1 if anything is red |
+| `monitor-tick` | Cron entry point: silent-system alarm, alerts, digest, brief/recap when due |
+| `track-sync` | Read-only sync of positions/balances/fills + matching + open-position review |
+| `track-report --start --end` | Three tracks, degradation vs backtest, attribution |
+| `risk-status` · `risk-reset` | Show breaker state · manual reset of the 18% full stop (typed confirmation) |
+| `backfill --start --end [--dry-run]` | Warm the Polygon cache (always dry-run first: it estimates API calls) |
+| `backtest --start --end` | Walk-forward backtest (out-of-sample only); writes `reports/backtest_*/summary.json` |
+| `optimize --start --end [--write]` | Nested walk-forward parameter search; reports the overfit premium |
+
+## Configuration guide (`settings.yaml`)
+
+Every key is commented in the file. Hard limits (DTE floors, risk ceilings, breaker thresholds, the scope list) are
+code constants. A setting that tries to loosen one is a load error.
+
+| Section | Controls | Start with |
+|---|---|---|
+| `account` | `sim`/`live` host, equity source | `equity_source: manual` for paper |
+| `universe` | ticker list or point-in-time membership file, liquidity gates, earnings file | defaults |
+| `regime` | HMM states, features, retrain cadence, confidence threshold | defaults |
+| `screener` | factor weights per regime, top-N, hysteresis | defaults |
+| `sleeves` · `income` · `asymmetric` · `options` · `equity` | budgets, allowed regimes, DTE bands, profit/stop rules, credit-to-width, R:R | defaults |
+| `ranker` | slate size, diversification penalties, conflict policy | defaults |
+| `risk` | per-trade %, portfolio limits, daily cap, Kelly (off) | defaults (already below the ceilings) |
+| `analyst` | on/off, pinned model, budget per run, failure policy | `enabled: false` until you have compared tracks |
+| `loop` | quote age, chain completeness, retries | defaults |
+| `schedule` | pre-market / intraday / post-close times, calendar | defaults (ET) |
+| `delivery` | channels, brief/recap times, alert thresholds, `dashboard_url` | set `dashboard_url` to an address your phone can reach |
+| `monitor` | health thresholds, Polygon/analyst daily budgets | defaults |
+| `track` | matching tolerances, act window | defaults |
+| `backtest` · `optimize` | walk-forward windows, costs, search space | defaults |
+| `paths` | where state, logs, audit and stores live | defaults |
+
+---
+
+## Testing
+
+```bash
+python -m pytest -q                          # offline suite (default): no network, runs anywhere
+```
+```bash
+python -m pytest -m live -v                  # read-only live connectivity (skips cleanly without credentials)
+```
+```bash
+python -m pytest --cov=adesk --cov-report=term
+```
+
+- **Per module:** `tests/<module>/` unit tests.
+- **Integration:** `tests/integration/` covers:
+  - the full loop on a synthetic market with a mocked broker, in all three modes;
+  - the scheduler over a holiday week;
+  - injected failures, and shutdown/restart;
+  - the pipeline-wide look-ahead invariant;
+  - Greeks through the pipeline;
+  - a risk stress test;
+  - runtime execution absence.
+- **Live:** `tests/live/` authenticates and asserts read-only scopes, then pulls bars and a chain, reads the account,
+  and pulls a Polygon historical chain.
+
+**The four trust anchors.** The system cannot be trusted if any of these is red:
+
+| Anchor | Tests |
+|---|---|
+| No look-ahead | `tests/integration/test_lookahead_pipeline.py` (same slate whether the future is absent or garbage, plus a negative control that proves the test can fail); `tests/regime/test_lookahead.py`, `tests/universe/test_factors.py`, `tests/signals/test_strategies.py::test_point_in_time_identical`, `tests/risk/test_sizing.py::test_kelly_point_in_time` |
+| Risk caps | `tests/risk/` (every ceiling, every breaker, persistence), `tests/integration/test_risk_stress.py` |
+| Analyst contract | `tests/analyst/test_contract.py` (every violation code), `tests/analyst/test_determinism.py`, `tests/integration/test_pipeline_quality.py::test_analyst_inside_the_pipeline_can_only_veto_or_downgrade` |
+| Execution absence | `tests/test_no_write_paths.py`, `tests/test_scaffold.py`, `tests/track/test_read_only.py`, `tests/integration/test_pipeline_quality.py::test_runtime_execution_absence_every_request_is_a_get` |
+
+## Operating the loop
+
+**One failure never kills the process:**
+- Every cycle and every per-symbol step is isolated. A failure is logged with full context (cycle id, mode, step,
+  symbol) and the loop continues.
+- Transient errors (5xx, 429, timeouts, connection resets) are retried with exponential backoff, by every consumer of
+  the data provider.
+- An exhausted Polygon quota is **not** retried. It is reported as a feed failure.
+
+**No recommendations from stale data.** New recommendations are suppressed, with an alert, when any of these holds:
+- A daily bar is older than the last completed session.
+- During the session, a quote is older than `loop.quote_max_age_seconds`. Outside it, a quote predates the last close.
+- A chain is missing, malformed or less than half two-sided.
+- The broker feed is down.
+
+Management of open positions **still runs**. If the broker sync itself fails, it uses the last persisted snapshot,
+and every line says so.
+
+**Shutdown and restart.**
+- On SIGINT or SIGTERM the current cycle finishes, then state is persisted and the loop exits. The saved state covers:
+  - regime and positions (replaced, never appended);
+  - equity peak, daily P&L and breaker status;
+  - recommendation history, which already lives in DuckDB.
+- On start, the snapshot is reloaded. If the pre-market cycle was missed today, it runs immediately.
+- The breaker state survives restarts. A full stop stays a full stop until `risk-reset`.
+
+**Watch it.** Three places show what the loop is doing:
+- The dashboard health bar: heartbeat, token, feeds, quotas, sync age, breaker.
+- The `monitor-tick` cron, which runs the silent-system alarm.
+- `state/audit/decisions.jsonl`: one line per symbol per cycle, with regime, conviction, sleeve, action and reason.
+
+## Go-live protocol
+
+The tests are the gate, not a formality. Do not skip a step, and do not move on while anything is red.
+
+1. **Green offline suite:** `python -m pytest -q` passes, with all four trust anchors present and green.
+2. **Passing integration tests:** `python -m pytest tests/integration -q` passes, and `python -m pytest -m live -v`
+   passes against your account. Live tests must *run*, not skip, and must prove the token has no `Trade` scope.
+3. **A clean paper cycle.** With `TS_ENVIRONMENT=sim` and `equity_source: manual`, run `python main.py run --mode premarket`:
+   - exit code 0, no step errors, and a brief that reads correctly;
+   - the dashboard health bar fully green.
+4. **Two weeks of paper tracking, acting on nothing.**
+   - Run `loop`, `monitor-tick` and the dashboard every trading day.
+   - Record recommendations; place no trades.
+   - At the end, run `track-report` and compare the recommended track's win rate, average win/loss and drawdown with
+     the backtest's `summary.json` using the degradation report.
+   - Check whether conviction deciles are predictive at all.
+   - If live signal quality is clearly worse than the backtest, stop and investigate.
+5. **One month at minimum size.**
+   - Act on recommendations yourself at the smallest size the broker allows (or `risk_per_trade_pct` cut to a
+     fraction).
+   - Keep tracking: the actual track and slippage-vs-assumed show whether your execution matches the model.
+6. **Scale gradually.** Increase size only while the degradation report stays within tolerance:
+   - win rate within ~2 standard errors of the backtest;
+   - realized slippage at most ~1.25× the backtest's fill model;
+   - drawdown below the Monte Carlo p95 drawdown.
+
+   Size so that the **Monte Carlo p95 drawdown**, not the backtest's observed drawdown, is a loss you can sit through.
+
+## FAQ
+
+**Why forward filtering and not Viterbi?**
+- Viterbi (and HMM smoothing) uses the *whole* sequence, including future bars, to decide the state on each day.
+  Yesterday's label can change when today's bar arrives.
+- That produces beautiful backtests and no live edge.
+- The forward filter uses only data up to and including each day: exactly what you would have known.
+- Viterbi appears only in offline plots, and a test fails if it is used anywhere else.
+
+**Why walk-forward?**
+- A backtest optimized on the period it reports on measures how well you fit the past, not how well you will trade.
+- Walk-forward fits on an in-sample window, freezes the parameters (asserted), and trades the next out-of-sample
+  window. Only the stitched out-of-sample curve is reported.
+- The optimizer goes further. It runs a deliberately leaky global optimization next to the honest one, and reports
+  the gap as the **overfit premium**: how much of any backtest is self-deception.
+
+**Why the DTE floor?**
+- Close to expiration, gamma explodes: a small move flips a short option from far out of the money to deep in, and
+  pin and assignment risk dominate.
+- No position may be *opened* with any leg under 14 DTE (`OPEN_DTE_FLOOR`).
+- Any open position at or under 14 DTE gets a close-or-roll action (`MANAGE_DTE_FLOOR`).
+- Both are hard-coded literals with no config key, and a test checks that.
+
+**Why can't the analyst originate trades?**
+- An LLM is good at reading news for reasons *not* to take a trade: a binary event, a guidance cut.
+- It is not a calibrated, backtestable signal, and its errors are confident.
+- So it sits *after* the deterministic engine and can only veto or reduce conviction (a multiplier ≤ 1).
+- Any attempt to change a strike, size or level, raise conviction, or name a symbol it wasn't given is a contract
+  violation, rejected and logged.
+- Its value is measured, not assumed: compare the recommended track with the quant-only track.
+
+**Why is there no `Trade` scope?**
+- The scope list *is* the security model. A token without `Trade` cannot place an order, whatever any code does.
+- A bug, a compromised dependency or a malicious prompt cannot turn this into an execution system.
+- The scope list is a code constant, not a setting. Every token refresh is re-checked, and a granted `Trade` scope is
+  fatal.
+
+**How do I read the three performance tracks?**
+
+| Track | What it is |
+|---|---|
+| Recommended | Every recommendation at modeled (mid) prices and risk-layer sizes, managed by the live exit rules. Skipped ideas stay in as shadow positions. What the system said. |
+| Actual | Your real fills, sizes, commissions and slippage, manual trades included. What you got. |
+| Quant-only | The recommended track with every analyst veto reversed and every multiplier at 1.0. |
+
+- **Recommended − backtest:** is the system still working?
+- **Actual − recommended:** are you executing it faithfully (timing, size, slippage, manual trades)?
+- **Recommended − quant-only:** is the LLM layer worth its cost?
+
+**What does the Monte Carlo drawdown percentile mean for sizing?**
+- The observed drawdown is *one* ordering of your trades. Monte Carlo reshuffles the same trades thousands of times.
+- The **p95 max drawdown** is the drawdown exceeded in only 5% of those orderings. It is routinely far larger than the
+  observed one.
+- Size so that the p95 drawdown is survivable financially and emotionally. If p95 is 25% and you can't sit through
+  25%, halve your size. Don't hope for the observed 15%.
+
+## Disclaimer
+
+This software produces trade **recommendations for a human to evaluate**. It is **not investment advice**, is
+provided as-is with no warranty, and its authors accept no liability for any trading decision or loss.
+
+Past performance does not predict future results, whether backtested, simulated or paper-tracked. Markets change,
+models fail, and data can be wrong.
+
+Options involve substantial risk. Undefined-risk options structures (naked short options) can lose far more than the
+premium received. **This system deliberately never recommends them**, and it flags any such position it finds in your
+account as critical. Even defined-risk structures can lose their entire maximum loss.
+
+You alone decide whether to trade, and you place every order yourself.
+
+---
+
+# Component reference
 
 ## Live data layer (TradeStation)
 
@@ -486,6 +777,8 @@ Nothing in this layer can trade. The dashboard reads the state snapshot, the aud
 - **Checkpoints** (offline; launches the real Streamlit server and screenshots every page): `python scripts/monitor_checkpoints.py`.
 
 ## Audit trail and state
+
+- `state/audit/decisions.jsonl` — one structured decision line per symbol per cycle (regime, conviction, sleeve, action, reason).
 
 - `state/audit/recommendations.jsonl` — one JSON line per recommendation ever produced,
   with the full input snapshot: regime and probabilities, features, quant score, LLM input

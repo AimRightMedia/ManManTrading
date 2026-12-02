@@ -55,7 +55,11 @@ class ProviderMarker:
     def bars(self, symbol: str, start: date, end: date) -> pd.DataFrame:
         b = self._bars.get(symbol)
         if b is None:
-            b = self._bars[symbol] = self.p.bars(symbol, date(1990, 1, 1), date(2100, 1, 1))
+            try:
+                b = self.p.bars(symbol, date(1990, 1, 1), date(2100, 1, 1))
+            except Exception:                      # no history for this symbol: marks stay unknown instead of crashing
+                b = pd.DataFrame(columns=["open", "high", "low", "close", "volume"], index=pd.DatetimeIndex([], tz="America/New_York"))
+            self._bars[symbol] = b
         return b[(b.index.date >= start) & (b.index.date <= end)]
 
     def sessions(self, start: date, end: date) -> list[date]:
@@ -72,7 +76,10 @@ class ProviderMarker:
                 continue
             k = (underlying, e, d)
             if k not in self._chains:
-                self._chains[k] = self.p.chain(underlying, e, d)
+                try:
+                    self._chains[k] = self.p.chain(underlying, e, d)
+                except Exception:
+                    self._chains[k] = pd.DataFrame(columns=["right", "strike", "expiration", "bid", "ask", "mid"])
             parts.append(self._chains[k])
         return pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=["right", "strike", "expiration", "bid", "ask", "mid"])
 

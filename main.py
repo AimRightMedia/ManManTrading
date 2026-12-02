@@ -97,11 +97,32 @@ def _cmd_backfill(args: argparse.Namespace) -> int:
 
 
 def _cmd_run(args: argparse.Namespace) -> int:
+    """One cycle now (read-only), then exit."""
     from adesk.pipeline import run_once
 
     config = load_config(args.settings, args.env_file)
     setup_from_config(config)
-    run_once(config)
+    rep = run_once(config, args.mode)
+    print(f"{rep.mode} cycle {rep.cycle_id}: {'ok' if rep.ok else 'FAILED ' + str(rep.error)}; {len(rep.decisions)} decisions, "
+          f"{len(rep.errors)} errors; new entries {'allowed' if rep.new_entries_allowed else 'suppressed: ' + '; '.join(rep.suppressed)}")
+    for d in rep.decisions:
+        print(f"  {d['symbol']:<8} {d['action']:<22} {d['reason']}")
+    return 0 if rep.ok else 1
+
+
+def _cmd_loop(args: argparse.Namespace) -> int:
+    """The scheduled loop (pre-market / intraday / post-close on trading days). Ctrl-C or SIGTERM exits cleanly."""
+    from adesk.analyst.client import AnthropicClient
+    from adesk.data.polygon import PolygonHTTP
+    from adesk.data.tradestation import TradeStationClient
+    from adesk.pipeline import Pipeline, Scheduler
+
+    config = load_config(args.settings, args.env_file)
+    setup_from_config(config)
+    client = TradeStationClient.from_config(config)
+    polygon = PolygonHTTP(config.secrets.polygon_api_key) if config.secrets.polygon_api_key else None
+    llm = AnthropicClient(config.secrets.anthropic_api_key) if config.get("analyst.enabled") else None
+    Scheduler(Pipeline(config, client, polygon=polygon, llm=llm)).run()
     return 0
 
 
@@ -203,6 +224,36 @@ def _monitor(args: argparse.Namespace, fn_name: str, **kw) -> int:
     return getattr(cli, fn_name)(config, **kw)
 
 
+def _cmd_demo(args: argparse.Namespace) -> int:
+    """A complete OFFLINE paper session (no credentials, no network): synthetic market + fake read-only broker,
+    real regime/screen/engines/slate/risk/brief/alerts/tracks/recap. Shows exactly what a live session produces."""
+    import shutil
+    from datetime import datetime, timedelta, timezone
+
+    root = Path(__file__).resolve().parent
+    sys.path[:0] = [str(root / "tests"), str(root)]
+    from loop_sim import PREMARKET, build_world
+
+    out = Path(args.dir).resolve()
+    if out.exists():
+        shutil.rmtree(out)
+    w = build_world(out)
+    for mode, when in (("premarket", PREMARKET), ("intraday", PREMARKET + timedelta(hours=3)),
+                       ("postclose", datetime(2026, 11, 25, 21, 20, tzinfo=timezone.utc))):
+        w.set_now(when)
+        rep = w.pipeline.run_cycle(mode)
+        print(f"\n=== {mode} cycle ({when:%Y-%m-%d %H:%M} UTC): {'ok' if rep.ok else 'FAILED'}; steps: {' -> '.join(rep.steps)}")
+        for d in rep.decisions:
+            print(f"  {d['symbol']:<8} {d['action']:<22} {d['reason'][:110]}")
+    w.pipeline.close()
+    print(f"\nsession written to {out}")
+    print(f"  brief: {out / 'reports' / 'briefs'}   recap: {out / 'reports' / 'recaps'}   decisions: {w.config.path('paths.decision_log')}")
+    print("  dashboard on this session:")
+    print(f"    ADESK_DASHBOARD_NOW={PREMARKET.isoformat()} ADESK_DASHBOARD_CLIENT_FACTORY=track_fakes:demo_client PYTHONPATH=tests:. "
+          f"streamlit run adesk/monitor/app.py -- --settings {out / 'settings.yaml'} --env-file {out / '.env'}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="adesk", description="Regime-aware recommendation system (recommendations only; never places orders).")
     p.add_argument("--settings", type=Path, default=None, help="path to settings.yaml")
@@ -211,7 +262,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("login", help="one-time TradeStation browser login (read-only scopes)").set_defaults(func=_cmd_login)
     sub.add_parser("validate", help="load and validate configuration").set_defaults(func=_cmd_validate)
-    sub.add_parser("run", help="run one recommendation cycle").set_defaults(func=_cmd_run)
+    rn = sub.add_parser("run", help="run one cycle now (read-only) and exit")
+    rn.add_argument("--mode", choices=["premarket", "intraday", "postclose"], default="premarket")
+    rn.set_defaults(func=_cmd_run)
+    dm = sub.add_parser("demo", help="offline paper session on synthetic data (no credentials, no network)")
+    dm.add_argument("--dir", default="demo_session", help="where to write the session (replaced if it exists)")
+    dm.set_defaults(func=_cmd_demo)
+    sub.add_parser("loop", help="run the scheduled loop (pre-market, intraday, post-close on trading days); Ctrl-C exits cleanly"
+                   ).set_defaults(func=_cmd_loop)
 
     rs = sub.add_parser("risk-status", help="show persisted circuit-breaker state")
     rs.add_argument("--equity", type=float, default=None, help="override account equity (USD)")

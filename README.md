@@ -122,7 +122,7 @@ Python 3.11+ (developed on 3.13). Steps 1–5 need no credentials.
 
 1. **Clone and install.**
    ```bash
-   git clone <your fork URL> adesk && cd adesk
+   git clone <repository URL> adesk && cd adesk
    ```
    ```bash
    python -m venv .venv && source .venv/bin/activate
@@ -140,11 +140,15 @@ Python 3.11+ (developed on 3.13). Steps 1–5 need no credentials.
    ```bash
    python main.py demo
    ```
-4. **Fill `.env`.** Copy the example, then set the following (secrets never go in `settings.yaml`):
-   - `TS_CLIENT_ID`, `TS_CLIENT_SECRET` and `TS_ACCOUNT_ID` from your TradeStation API key. Register the callback
-     `http://localhost:8080`, and keep `TS_ENVIRONMENT=sim` for the paper session.
-   - `POLYGON_API_KEY` (historical chains: backtests and performance tracks).
-   - `ANTHROPIC_API_KEY`, only if `analyst.enabled: true`. Set `analyst.enabled: false` to run fully deterministic.
+4. **Fill `.env`.** Copy the example, then replace every placeholder (secrets never go in `settings.yaml`).
+   `validate` treats the example's `your-…` placeholders as missing.
+   - **Required:** `TS_CLIENT_ID`, `TS_CLIENT_SECRET` and `TS_ACCOUNT_ID` from your TradeStation API key. Register
+     the callback `http://localhost:8080`, and keep `TS_ENVIRONMENT=sim` for the paper session.
+     `TS_REFRESH_TOKEN` is filled in by step 5.
+   - **Required:** `POLYGON_API_KEY`, for historical chains (backtests and the performance tracks). The free tier is
+     enough to validate and run the loop.
+   - **Required while `analyst.enabled: true`** (the shipped default): `ANTHROPIC_API_KEY`. To run fully deterministic
+     with no LLM, set `analyst.enabled: false` in `settings.yaml`. The analyst then passes everything through unchanged.
    ```bash
    cp .env.example .env
    ```

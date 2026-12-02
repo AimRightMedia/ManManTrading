@@ -25,7 +25,7 @@ def make_bars(seed: int = 5) -> dict[str, pd.DataFrame]:
     idx = pd.DatetimeIndex([mcal.session_close(d) for d in days])
     n = len(days)
     mkt = rng.normal(0.0004, 0.009, n)
-    factors = {s: rng.normal(0, 0.012, n) for s in set(SECTOR_OF.values())}
+    factors = {s: rng.normal(0, 0.012, n) for s in sorted(set(SECTOR_OF.values()))}   # sorted: set order varies with PYTHONHASHSEED
     twin = rng.normal(0, 0.012, n)
     out = {}
     for sym, sec in SECTOR_OF.items():

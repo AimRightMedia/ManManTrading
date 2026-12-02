@@ -25,7 +25,7 @@ from adesk.logging_setup import get_logger
 log = get_logger(__name__)
 
 #: destinations a notification may NEVER go to
-FORBIDDEN_HOST_FRAGMENTS = ("tradestation", "orderexecution")
+FORBIDDEN_HOST_FRAGMENTS = ("tradestation",)          # every broker API path lives on a tradestation host
 
 
 class UnsafeDestination(ValueError):

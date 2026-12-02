@@ -189,6 +189,20 @@ def _cmd_track_report(args: argparse.Namespace) -> int:
     return track_report(config, date.fromisoformat(args.start), date.fromisoformat(args.end), args.equity)
 
 
+def _cmd_dashboard(args: argparse.Namespace) -> int:
+    from adesk.monitor.cli import dashboard
+
+    return dashboard(args.settings, args.env_file, args.live)
+
+
+def _monitor(args: argparse.Namespace, fn_name: str, **kw) -> int:
+    from adesk.monitor import cli
+
+    config = load_config(args.settings, args.env_file)
+    setup_from_config(config)
+    return getattr(cli, fn_name)(config, **kw)
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="adesk", description="Regime-aware recommendation system (recommendations only; never places orders).")
     p.add_argument("--settings", type=Path, default=None, help="path to settings.yaml")
@@ -235,6 +249,21 @@ def build_parser() -> argparse.ArgumentParser:
     tr.add_argument("--end", required=True, help="YYYY-MM-DD")
     tr.add_argument("--equity", type=float, default=None, help="starting equity for the curves (default: track.start_equity / first synced equity)")
     tr.set_defaults(func=_cmd_track_report)
+
+    db = sub.add_parser("dashboard", help="launch the read-only Streamlit dashboard")
+    db.add_argument("--live", action="store_true", help="read positions/quotes live from the broker (GET only, cached)")
+    db.set_defaults(func=_cmd_dashboard)
+    br = sub.add_parser("brief", help="generate, archive and deliver the pre-market brief")
+    br.add_argument("--date", type=date.fromisoformat, default=None)
+    br.add_argument("--no-deliver", action="store_true", help="archive and print only")
+    br.set_defaults(func=lambda a: _monitor(a, "brief", day=a.date, deliver=not a.no_deliver))
+    sub.add_parser("alerts", help="detect and route alerts once (urgent now, the rest to the digest)").set_defaults(func=lambda a: _monitor(a, "alerts"))
+    rc = sub.add_parser("recap", help="end-of-day recap (archive + deliver)")
+    rc.add_argument("--date", type=date.fromisoformat, default=None)
+    rc.set_defaults(func=lambda a: _monitor(a, "recap", day=a.date))
+    sub.add_parser("health", help="print the health report; exit 1 if anything is red").set_defaults(func=lambda a: _monitor(a, "health"))
+    sub.add_parser("monitor-tick", help="cron entry point (every ~5 min): alerts incl. the silent-system alarm, digest, brief/recap when due"
+                   ).set_defaults(func=lambda a: _monitor(a, "monitor_tick"))
     return p
 
 

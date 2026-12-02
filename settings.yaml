@@ -455,8 +455,44 @@ delivery:
     discord:
       enabled: false
       webhook_url_env: ADESK_DISCORD_WEBHOOK_URL
+    webhook:
+      enabled: false             # Generic JSON webhook (e.g. a phone push relay such as ntfy/Pushover/IFTTT).
+      url_env: ADESK_ALERT_WEBHOOK_URL
+    email:
+      enabled: false             # SMTP over TLS. Host/user/password/recipient come from env vars (secrets never live here).
+      smtp_host_env: ADESK_SMTP_HOST
+      smtp_port: 465
+      smtp_user_env: ADESK_SMTP_USER
+      smtp_password_env: ADESK_SMTP_PASSWORD
+      to_env: ADESK_ALERT_EMAIL_TO
   alert_min_severity: info       # debug | info | warning | critical. Lowest severity pushed to webhooks.
   dashboard_refresh_seconds: 60  # Streamlit auto-refresh interval. Safe range: 15-300.
+  dashboard_url: http://localhost:8501   # Base URL used for the links in alerts and briefs (your phone must be able to reach it).
+  eod_recap_time: "16:40"        # Local time for the end-of-day recap.
+  alerts:                        # Alert on what needs a DECISION TODAY. Everything else waits for the digest or the brief.
+    high_conviction_threshold: 0.75     # New recommendation alert only at or above this post-analyst conviction.
+    regime_change_min_confidence: 0.70  # Regime-change alert only when the new regime is at least this confident.
+    risk_utilization_warn_pct: 100      # Limit breach = utilization at or above this.
+    digest_interval_minutes: 60         # Non-urgent alerts are batched into one digest at most this often.
+    dedupe_hours: 24                    # The same condition (same key) re-alerts at most once per this window...
+    reescalate_on_change: true          # ...unless its detail changes (e.g. P&L crosses from target into stop).
+    max_urgent_per_hour: 12             # Safety valve against an alert storm; excess urgent alerts fold into the next digest.
+
+# -----------------------------------------------------------------------------
+# monitor -- dashboard caching + health thresholds (top-of-page health bar, silent-system alarm)
+# -----------------------------------------------------------------------------
+monitor:
+  cache_ttl_seconds: 30          # Dashboard re-reads local stores at most this often.
+  broker_cache_ttl_seconds: 30   # Live broker positions/quotes are fetched at most this often.
+  grace_minutes: 20              # A scheduled cycle may finish this late before the system counts as SILENT.
+  token_min_seconds_left: 120    # Access token closer than this to expiry is flagged.
+  feed_max_latency_ms: 5000
+  feed_stale_minutes: 90
+  polygon_daily_call_budget: 5000
+  polygon_warn_pct: 80
+  analyst_daily_budget_usd: 10.0
+  analyst_warn_pct: 80
+  sync_max_age_minutes: 120
 
 # -----------------------------------------------------------------------------
 # schedule -- when the system runs
@@ -553,6 +589,7 @@ paths:
   analyst_cache: cache/analyst_cache.duckdb     # LLM response cache (input-hash keyed). Deleting it forces fresh (paid) calls.
   analyst_attribution_db: state/analyst_attribution.duckdb  # quant vs post-analyst conviction + outcomes, for the analyst report.  # Append-only, every screener run incl. names screened out and why.
   model_dir: state/models                       # Persisted regime models.
+  monitor_db: state/monitor.sqlite              # Heartbeats, feed checks, token events, usage, regime log, alert ledger, brief archive index.
   track_db: state/track.duckdb                  # Position/fill/recommendation tracking store (the long-term fill record; the broker forgets after ~90 days).
 
 # -----------------------------------------------------------------------------

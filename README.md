@@ -445,6 +445,46 @@ It refuses a token that carries the `Trade` scope before reading anything.
 - New recommendations enter the ledger through `adesk.track.recs.ingest_slate`: the slate, the risk decisions, and the vetoed candidates with their quant-only size.
 - Checkpoints (offline: fake account plus a synthetic history and a simulated imperfect trader): `python scripts/track_checkpoints.py [--quick]`.
 
+## Dashboard, brief, alerts, health (monitoring layer)
+
+Nothing in this layer can trade. The dashboard reads the state snapshot, the audit log, the DuckDB stores (read-only), the SQLite monitor store and, with `--live`, the GET-only broker client. Reads are cached for 30 s by default.
+
+- **Dashboard:** `python main.py dashboard [--live]` (Streamlit). Pages:
+  - Overview: regime and probabilities, the three equity curves, today's P&L, net Greeks, and utilization gauges.
+  - Recommendations: management actions first, then the ranked slate with full details, thesis and key risks.
+  - Positions: legs, DTE, Greeks, exit plan, distance to target and stop, and the matched recommendation.
+  - Risk: every limit as a percentage bar, the breaker, cluster map, sector exposure and the full rejection log.
+  - Regime: history against the proxy, the probability vector, the transition matrix, and time in regime vs its average.
+  - Performance: the three tracks, attribution, degradation vs backtest, and analyst value.
+  - Audit: searchable history with full input snapshots and drop reasons.
+
+  Every page starts with the **health bar**, with problems shown first in red:
+  - cycle and heartbeat age, token freshness, both feeds;
+  - Polygon quota and analyst spend against budget;
+  - last broker sync and breaker state.
+
+  Pages are deep-linkable (`/?page=positions`), which is what alert links use.
+- **Pre-market brief:** `python main.py brief` (scheduled at `delivery.premarket_brief_time`).
+  - The sections are fixed and built from engine output: regime → portfolio → **management actions with deadlines** → new recommendations with full details → risk flags and catalysts → yesterday.
+  - The LLM analyst writes only the short narrative paragraphs.
+  - **Every number and date in that prose is checked against the engine's data.** An invented value triggers one retry naming it. If it happens again, a deterministic narrative replaces the prose and the brief says so.
+  - Each brief is archived under `reports/briefs/` (`.md`, `.html` and `facts.json`) and delivered to the enabled channels.
+- **Alerts** only for decisions due today. Each alert carries the action to take and a dashboard link.
+  - **Urgent, sent immediately:** stop hit, breaker trip, unpaired leg, limit breach, token failure, system silent.
+  - **Batched into one digest** (at most every `digest_interval_minutes`): profit target, DTE floor, high-conviction new idea, feed failure, high-confidence regime change.
+  - A condition alerts once per `dedupe_hours`, unless its state worsens.
+  - A per-hour cap on urgent sends folds any overflow into the digest.
+  - Channels: console, file, Slack, Discord, a generic webhook, and email. URLs and credentials come from env vars.
+  - The webhook sender refuses non-HTTPS URLs and any broker host. This is checked by the no-write-path audit test.
+- **Recap:** `python main.py recap` covers what was recommended and what you took, P&L by position and sleeve, recommended-vs-actual deviations, and flags for tomorrow.
+- **The silent-system alarm must not depend on the loop it watches.** Run `python main.py monitor-tick` from cron every ~5 minutes on trading days. Each tick:
+  - computes the latest cycle the schedule expected;
+  - fires an urgent alert if no heartbeat covers it;
+  - flushes the digest;
+  - publishes the brief or recap when they're due.
+- **Loop-side:** the main loop calls `adesk.monitor.probes.record_cycle(store, kind, client=…, polygon=…)` after every cycle. It records a heartbeat, token freshness, feed latency and quota use.
+- **Checkpoints** (offline; launches the real Streamlit server and screenshots every page): `python scripts/monitor_checkpoints.py`.
+
 ## Audit trail and state
 
 - `state/audit/recommendations.jsonl` — one JSON line per recommendation ever produced,

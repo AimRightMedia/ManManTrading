@@ -103,3 +103,9 @@ def test_ledger_roundtrip_from_slate_entry():
     assert r.sized_quantity == 4 and r.quant_sized_quantity == 5 and r.payload["quant_units_approx"] and r.entry_price == pytest.approx(-1.1)
     assert r.legs[0]["expiration"] == date(2026, 12, 31) and r.half_spread() == pytest.approx(0.2) and r.payload["max_loss"] == 380.0
     assert from_slate_entry(entry, date(2026, 11, 2), 4).credit
+
+
+def test_horizon_range_from_real_equity_recommendations():
+    entry = {"recommendation_id": "E1", "symbol": "AAA", "kind": "equity", "sleeve": "equity", "strategy": "trend", "direction": 1, "conviction": 0.5,
+             "quant_conviction": 0.5, "trade": {"direction": "long", "entry": 10.0, "stop": 9.0, "target": 13.0, "horizon_days": [5, 30]}}
+    assert from_slate_entry(entry, date(2026, 11, 2), 10).horizon_days == 30

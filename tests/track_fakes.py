@@ -61,6 +61,9 @@ def default_orders() -> list[dict[str, Any]]:
     ]
 
 
+SPOTS = {"SPY": 590.0, "QQQ": 495.0, "NVDA": 185.0, "AAPL": 231.0, "TSLA": 305.0, "MSFT": 422.5}
+
+
 class FakeBroker:
     """Routes for one account. Mutate ``positions`` / ``balances`` / ``orders`` between syncs."""
 
@@ -74,5 +77,23 @@ class FakeBroker:
         self.api.route(f"/v3/brokerage/accounts/{ACCOUNT}/historicalorders", lambda p, q: {"Orders": self.orders})
         self.api.route(f"/v3/brokerage/accounts/{ACCOUNT}/orders", lambda p, q: {"Orders": []})
         self.api.route("/v3/brokerage/accounts", lambda p, q: {"Accounts": [{"AccountID": ACCOUNT, "AccountType": "Margin"}]})
+        self.spots = dict(SPOTS)
+        self.api.route("/v3/marketdata/quotes/", self._quotes)
         self.signin = FakeSignin()
+        self.quote_failures = False
         self.client = TradeStationClient(TokenManager("cid", "cs", "rt", session=self.signin), environment="sim", session=self.api, sleep=lambda s: None)
+
+    def _quotes(self, path: str, q: dict) -> Any:
+        from ts_fakes import make_response
+
+        if self.quote_failures:
+            return make_response(503, {"Message": "service unavailable"})
+        syms = path.rsplit("/", 1)[1].split(",")
+        return {"Quotes": [{"Symbol": s, "Last": str(self.spots[s]), "Bid": str(self.spots[s] - 0.01), "Ask": str(self.spots[s] + 0.01)}
+                           for s in syms if s in self.spots]}
+
+
+def demo_client():
+    """ADESK_DASHBOARD_CLIENT_FACTORY=track_fakes:demo_client -- the offline demo's GET-only 'broker'."""
+    b = FakeBroker()
+    return b.client, ACCOUNT

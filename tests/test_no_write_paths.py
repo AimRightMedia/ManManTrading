@@ -13,6 +13,7 @@ from pathlib import Path
 PACKAGE = Path(__file__).resolve().parent.parent / "adesk"
 WRITE_METHODS = {"post", "put", "patch", "delete", "request"}
 AUTH_MODULE = PACKAGE / "auth" / "tradestation_oauth.py"
+CHANNELS_MODULE = PACKAGE / "report" / "channels.py"
 WRITE_HELPER_NAME = re.compile(r"(^|_)(post|put|patch|delete|send_order|place|submit)(_|$)", re.I)
 
 
@@ -28,10 +29,24 @@ def test_only_write_call_is_token_post_to_signin_host():
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for call in _calls(tree):
             found.append((path, call))
-    assert len(found) == 1, [(str(p), ast.unparse(c)) for p, c in found]
-    path, call = found[0]
-    assert path == AUTH_MODULE and call.func.attr == "post"
+    # Exactly two write calls exist: the OAuth token POST, and the notification webhook POST, whose URL argument is
+    # ALWAYS passed through _check_destination (https only; broker hosts refused).
+    by_file = {}
+    for p, c in found:
+        by_file.setdefault(p, []).append(c)
+    assert set(by_file) == {AUTH_MODULE, CHANNELS_MODULE}, [(str(p), ast.unparse(c)) for p, c in found]
+    (call,) = by_file[AUTH_MODULE]
+    assert call.func.attr == "post"
     assert isinstance(call.args[0], ast.Name) and call.args[0].id == "TOKEN_URL"
+    (hook,) = by_file[CHANNELS_MODULE]
+    assert hook.func.attr == "post" and isinstance(hook.args[0], ast.Call) and hook.args[0].func.id == "_check_destination"
+    from adesk.report.channels import UnsafeDestination, _check_destination
+    for url in ("https://api.tradestation.com/v3/orderexecution/orders", "https://sim-api.tradestation.com/v3/x", "http://example.com/hook"):
+        try:
+            _check_destination(url)
+            raise AssertionError(f"accepted {url}")
+        except UnsafeDestination:
+            pass
 
     from adesk.auth.tradestation_oauth import TOKEN_URL
     assert TOKEN_URL == "https://signin.tradestation.com/oauth/token"

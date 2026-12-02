@@ -91,6 +91,15 @@ def _g(x: Any, k: str, default: Any = None) -> Any:
     return x.get(k, default) if isinstance(x, Mapping) else getattr(x, k, default)
 
 
+def _horizon(h: Any) -> int | None:
+    """Equity recommendations carry a (min, max) holding range; the time exit uses the upper bound."""
+    if h is None:
+        return None
+    if isinstance(h, (list, tuple)):
+        return int(max(h)) if h else None
+    return int(h)
+
+
 def option_entry_net(legs: Iterable[Mapping[str, Any]]) -> float:
     """+ debit / - credit per share from leg mids (quantity per structure: +1 long / -1 short)."""
     return float(sum(int(l["quantity"]) * float(l["mid"]) for l in legs))
@@ -116,7 +125,7 @@ def from_slate_entry(entry: Any, as_of: date, units: int, regime: str = "", stat
                   quant_sized_quantity=int(quant_units), regime=regime, payload=payload)
     if kind == "equity":
         return RecRecord(**common, structure="equity_long" if t.get("direction", "long") == "long" else "equity_short",
-                         entry_price=float(t["entry"]), stop=float(t["stop"]), target=float(t["target"]), horizon_days=t.get("horizon_days"))
+                         entry_price=float(t["entry"]), stop=float(t["stop"]), target=float(t["target"]), horizon_days=_horizon(t.get("horizon_days")))
     legs = []
     for l in t.get("legs", []):
         exp = l["expiration"]

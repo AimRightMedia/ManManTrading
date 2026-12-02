@@ -51,6 +51,7 @@ class PositionReview:
     greeks: dict[str, float] = field(default_factory=dict)
     plan_source: str = ""
     alerts: list[dict[str, str]] = field(default_factory=list)
+    plan: dict[str, Any] = field(default_factory=dict)       # kind, target, stop, distance to each (in the plan's units), legs
 
     def line(self) -> str:
         dte = f" {self.dte} DTE" if self.dte is not None else ""
@@ -141,8 +142,11 @@ def _review_option(s: OptionStructure, rec: RecRecord | None, as_of: date, chain
     if s.naked:
         if dte <= R.MANAGE_DTE_FLOOR:
             alerts.append({"severity": CRITICAL, "code": "INSIDE_MANAGE_DTE_FLOOR", "message": f"{dte} DTE <= {R.MANAGE_DTE_FLOOR}"})
+        legs = [{"symbol": l.symbol, "right": l.right, "strike": l.strike, "expiration": l.expiration.isoformat(), "ratio": l.ratio,
+                 "avg_price": l.avg_price, "mark": l.mark, "dte": (l.expiration - as_of).days} for l in s.legs]
         return PositionReview(**base, action="close_naked", severity=CRITICAL, unrealized_pnl=s.unrealized_pnl, mark=s.mark_net, plan_source="none",
-                              reason=f"unpaired short {s.legs[0].right} -- undefined risk; buy it back or add a protective long leg now", alerts=alerts)
+                              reason=f"unpaired short {s.legs[0].right} -- undefined risk; buy it back or add a protective long leg now", alerts=alerts,
+                              plan={"kind": "none", "legs": legs})
     plan, src = _rescaled_plan(rec, s)
     legs = [Leg(l.right, l.strike, l.ratio, abs(l.avg_price), l.expiration, symbol=l.symbol) for l in s.legs]
     os_ = OpenStructure(rec.recommendation_id if rec else s.key, s.underlying, s.structure, rec.sleeve if rec else "manual", legs,
@@ -159,7 +163,16 @@ def _review_option(s: OptionStructure, rec: RecRecord | None, as_of: date, chain
     if action == "close_stop":
         alerts.append({"severity": WARNING, "code": "PAST_STOP", "message": m.reason})
     sev = CRITICAL if any(a["severity"] == CRITICAL for a in alerts) else m.severity
-    return PositionReview(**base, action=action, severity=sev, reason=m.reason, unrealized_pnl=pnl, mark=m.mark, plan_source=src, alerts=alerts)
+    mk = m.mark if math.isfinite(m.mark) else math.nan
+    if plan.kind == "credit":      # mark = cost to close: falls toward the target, rises toward the stop
+        dist_t, dist_s = mk - plan.profit_target_value, plan.stop_value - mk
+    else:                          # mark = value: rises toward the target, falls toward the stop
+        dist_t, dist_s = plan.profit_target_value - mk, mk - plan.stop_value
+    info = {"kind": plan.kind, "entry": abs(s.entry_net), "mark": mk, "target": plan.profit_target_value, "stop": plan.stop_value,
+            "to_target": dist_t, "to_stop": dist_s, "time_exit_dte": plan.time_exit_dte, "description": plan.description,
+            "legs": [{"symbol": l.symbol, "right": l.right, "strike": l.strike, "expiration": l.expiration.isoformat(), "ratio": l.ratio,
+                      "avg_price": l.avg_price, "mark": l.mark, "dte": (l.expiration - as_of).days} for l in s.legs]}
+    return PositionReview(**base, action=action, severity=sev, reason=m.reason, unrealized_pnl=pnl, mark=m.mark, plan_source=src, alerts=alerts, plan=info)
 
 
 def _review_equity(e: EquityHolding, rec: RecRecord | None, as_of: date, bars_fn: Any, alerts: list[dict[str, str]]) -> PositionReview:
@@ -197,7 +210,9 @@ def _review_equity(e: EquityHolding, rec: RecRecord | None, as_of: date, bars_fn
     sev = WARNING if action.startswith("close") else INFO
     if any(a["severity"] == WARNING for a in alerts):
         sev = WARNING
-    return PositionReview(**base, action=action, severity=sev, reason=reason, plan_source="recommendation's stop/target", alerts=alerts)
+    info = {"kind": "equity", "entry": e.avg_price, "mark": e.last, "target": rec.target, "stop": stop, "to_target": sign * (rec.target - e.last),
+            "to_stop": sign * (e.last - stop), "time_exit_dte": None, "description": f"stop {stop:.2f}, target {rec.target:.2f}", "legs": []}
+    return PositionReview(**base, action=action, severity=sev, reason=reason, plan_source="recommendation's stop/target", alerts=alerts, plan=info)
 
 
 def all_alerts(reviews: Sequence[PositionReview]) -> list[dict[str, str]]:

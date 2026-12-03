@@ -203,7 +203,7 @@ class TradeStationClient:
         ts = (config.section("data") or {}).get("tradestation", {})
         configured_env = config.ts_environment
         return cls(
-            token_manager or TokenManager.from_config(config),
+            token_manager or TokenManager.from_config(config, env_path=getattr(config, "env_file", None)),
             environment=lambda: os.environ.get("TS_ENVIRONMENT") or configured_env,
             timeout_seconds=float(ts.get("request_timeout_seconds", 10)),
             max_retries=int(ts.get("max_retries", 3)),

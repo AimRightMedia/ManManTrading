@@ -187,6 +187,12 @@ Python 3.11+ (developed on 3.13). Steps 1–5 need no credentials.
 The watchdog runs outside the loop on purpose. A loop that has died cannot report its own death. The cron tick can:
 it fires the **SYSTEM SILENT** alert when a scheduled cycle fails to complete.
 
+## Hosting it online (Railway)
+
+To run the loop, watchdog and dashboard in the cloud and open the dashboard from anywhere, follow
+[`deploy/railway/README.md`](deploy/railway/README.md). The dashboard asks for `ADESK_DASHBOARD_PASSWORD` whenever
+that variable is set; the Railway start script refuses to run without it.
+
 ## How it works
 
 One pre-market cycle, in order (`adesk/pipeline.py`):

@@ -13,11 +13,13 @@ GET-only client and account id -- e.g. the fake broker of the offline demo).
 from __future__ import annotations
 
 import argparse
+import hmac
 import importlib
 import json
 import math
 import os
 import sys
+import time
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -444,6 +446,28 @@ def _auto_refresh(st: Any, seconds: int) -> None:
     _tick()
 
 
+def password_gate(st: Any) -> bool:
+    """Ask for ``ADESK_DASHBOARD_PASSWORD`` before showing anything; True once signed in.
+
+    With the variable unset the dashboard is open (local use). Anywhere the page is reachable
+    from the internet (the Railway deploy), the start script refuses to run without it.
+    """
+    expected = os.environ.get("ADESK_DASHBOARD_PASSWORD", "")
+    if not expected or st.session_state.get("_signed_in"):
+        return True
+    st.title("adesk — sign in")
+    with st.form("sign_in"):
+        given = st.text_input("Password", type="password")
+        submitted = st.form_submit_button("Sign in")
+    if submitted:
+        if hmac.compare_digest(given.encode(), expected.encode()):
+            st.session_state["_signed_in"] = True
+            st.rerun()
+        time.sleep(1.0)  # slow down guessing
+        st.error("Wrong password.")
+    return False
+
+
 RENDER = {"overview": page_overview, "recommendations": page_recommendations, "positions": page_positions, "risk": page_risk,
           "regime": page_regime, "performance": page_performance, "audit": page_audit}
 
@@ -455,6 +479,8 @@ def main(config: Any | None = None) -> None:
     from adesk.monitor.data import DashboardData
 
     st.set_page_config(page_title="adesk", layout="wide")
+    if not password_gate(st):
+        return
     a = _args()
     if config is None:
         config = load_config(Path(a.settings) if a.settings else None, Path(a.env_file) if a.env_file else None)

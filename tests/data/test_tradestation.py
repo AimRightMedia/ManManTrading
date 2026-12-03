@@ -312,3 +312,14 @@ def test_annotate_liquidity_pure():
     df = pd.DataFrame({"bid": [1.0, 1.0, float("nan")], "ask": [1.05, 2.0, 1.0], "open_interest": [600, 600, 600]})
     out = ts.annotate_liquidity(df, LiquidityThresholds(10.0, 500))
     assert list(out["tradeable"]) == [True, False, False]
+
+
+def test_from_config_saves_rotated_refresh_token_to_env_file(tmp_settings, dummy_env_file, tmp_path):
+    """A rotated refresh token must survive a restart: the client's token manager writes it back to .env."""
+    from adesk.config import load_config
+    cfg = load_config(tmp_settings, dummy_env_file, environ={})
+    assert TradeStationClient.from_config(cfg).token_manager.env_path == dummy_env_file
+    secrets_only_in_environ = {k: "x" for k in ("TS_CLIENT_ID", "TS_CLIENT_SECRET", "TS_REFRESH_TOKEN", "TS_ACCOUNT_ID",
+                                                "POLYGON_API_KEY", "ANTHROPIC_API_KEY")}
+    no_file = load_config(tmp_settings, tmp_path / "absent.env", environ=secrets_only_in_environ)
+    assert TradeStationClient.from_config(no_file).token_manager.env_path is None   # never creates a stray .env

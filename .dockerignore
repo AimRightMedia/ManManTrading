@@ -1,0 +1,17 @@
+# Never bake secrets or runtime state into the image.
+.env
+.env.*
+!.env.example
+.git/
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+logs/
+state/
+cache/
+reports/
+demo_session/
+*.duckdb
+*.duckdb.wal

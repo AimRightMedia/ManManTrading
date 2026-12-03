@@ -49,6 +49,29 @@ def test_every_page_renders(app_env, page):
     assert any("cycle" in c.value for c in at.caption)                # the health bar rendered (all-ok line)
 
 
+def _app():
+    from streamlit.testing.v1 import AppTest
+
+    return AppTest.from_file(str(Path(__file__).resolve().parents[2] / "adesk" / "monitor" / "app.py"), default_timeout=120)
+
+
+def test_password_gate_hides_every_page_until_signed_in(app_env, monkeypatch):
+    monkeypatch.setenv("ADESK_DASHBOARD_PASSWORD", "correct horse battery")
+    at = _app()
+    at.query_params["page"] = "positions"
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert at.title[0].value == "adesk — sign in"
+    assert not at.sidebar.radio                                        # no page content leaked
+    at.text_input[0].input("wrong")
+    at.button[0].click().run()
+    assert at.title[0].value == "adesk — sign in" and at.error
+    at.text_input[0].input("correct horse battery")
+    at.button[0].click().run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert at.title[0].value.endswith("Positions")
+
+
 def test_overview_has_live_greeks_and_three_curves(data):
     c = data.curves()
     assert set(c.columns) == {"actual", "recommended", "quant_only"} and len(c) > 100

@@ -193,6 +193,9 @@ class Config:
     secrets: Secrets
     source_path: Path
     root: Path
+    #: The ``.env`` file secrets were read from, when one exists. A rotated
+    #: TradeStation refresh token is written back here so a restart keeps working.
+    env_file: Path | None = None
 
     def get(self, dotted: str, default: Any = None) -> Any:
         """Look up a dotted key, e.g. ``config.get("risk.sector_cap_pct")``."""
@@ -415,7 +418,8 @@ def load_config(
             if env.get(name)
         },
     )
-    return Config(settings=settings, secrets=secrets, source_path=spath, root=spath.parent)
+    return Config(settings=settings, secrets=secrets, source_path=spath, root=spath.parent,
+                  env_file=efile if efile.is_file() else None)
 
 
 def _webhook_env_names(settings: Mapping[str, Any]) -> list[str]:
